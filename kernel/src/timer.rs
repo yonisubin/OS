@@ -1,6 +1,7 @@
 //! Periodic timer tick, driven through the SBI TIME extension.
 
 use crate::arch::riscv32::csr;
+use crate::sync::WaitQueue;
 use core::sync::atomic::{AtomicU32, Ordering};
 
 /// Scheduler tick frequency.
@@ -28,6 +29,29 @@ fn program_next() {
 pub fn on_interrupt() {
     TICKS.fetch_add(1, Ordering::Relaxed);
     program_next();
+    TICK_QUEUE.wake_all();
+}
+
+/// Tasks sleeping on the tick (re-check their deadline on every tick).
+static TICK_QUEUE: WaitQueue = WaitQueue::new();
+
+/// Blocks the current task for at least `n` ticks.
+pub fn sleep_ticks(n: u64) {
+    let deadline = ticks() + n;
+    TICK_QUEUE.wait_until(|| ticks() >= deadline);
+}
+
+/// Like `sleep_ticks`, but returns false early if `interrupted()` becomes
+/// true (checked on every tick).
+pub fn sleep_ticks_interruptible(n: u64, interrupted: impl FnMut() -> bool) -> bool {
+    let deadline = ticks() + n;
+    TICK_QUEUE.wait_until_or(|| ticks() >= deadline, interrupted)
+}
+
+/// Converts nanoseconds to ticks, rounding up.
+pub fn ns_to_ticks(ns: u64) -> u64 {
+    let per_tick = 1_000_000_000 / HZ;
+    ns.div_ceil(per_tick)
 }
 
 /// Ticks since the timer was started.

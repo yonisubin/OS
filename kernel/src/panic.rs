@@ -20,7 +20,8 @@ fn panic(info: &PanicInfo) -> ! {
 /// Walks the frame-pointer chain. With frame pointers enabled, the return
 /// address is at fp-4 and the caller's fp at fp-8.
 fn backtrace() {
-    let (lo, hi) = arch::kernel_range();
+    // Kernel stacks live in the image (boot stack) or the RAM direct map.
+    let (lo, hi) = (crate::mm::KERNEL_VBASE, crate::mm::DIRECT_MAP_END);
     let mut fp = arch::frame_pointer();
     println!("backtrace (use `cargo xtask addr2line <addr>...`):");
     for depth in 0..32 {

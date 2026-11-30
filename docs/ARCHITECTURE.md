@@ -30,6 +30,17 @@ This document tracks the kernel's actual design. It grows with each milestone; [
 - **Heap** (`kernel/src/mm/heap.rs`): size classes from 16 B to 2 KiB are carved from pages. Larger requests go straight to the buddy allocator and are given back to it when freed.
 - **ktest.** `cargo xtask test` also boots a kernel built with `--features ktest`, which runs the tests listed in `kernel/src/ktest.rs`.
 
+## M3: tasks and scheduling
+
+- **Task** (`kernel/src/proc/task.rs`): pid, name, a 16 KiB kernel stack, a saved `Context` (ra, sp, s0–s11), and locked state (runnable, sleeping, stopped, zombie, parent, children, exit code).
+- **Scheduler** (`kernel/src/proc/sched.rs`): round-robin over a global run queue. Each hart has a scheduler context; hart 0's runs on the boot stack. Tasks switch to it (`context_switch`) to give up the CPU. The timer preempts a task after a 2-tick slice (20 ms), in user mode or in the kernel whenever interrupts are enabled. Spin locks disable interrupts, so a task is never preempted while holding one.
+- **Sleeping:**
+  - `WaitQueue::wait_until(cond)` checks the condition with interrupts off, so a wake-up cannot be lost.
+  - `Mutex` is a sleeping lock built on a wait queue.
+  - `timer::sleep_ticks` re-checks its deadline on every tick.
+- **Lifecycle.** `spawn_kernel_thread` makes the new task a child of the caller. `exit` turns it into a zombie and wakes the parent. `wait_child` reaps it, which frees the kernel stack.
+- **Boot.** After setup, `kmain` starts the `kinit` thread and turns into the scheduler loop.
+
 ## Source map
 
 | Path | Purpose |
@@ -48,6 +59,8 @@ This document tracks the kernel's actual design. It grows with each milestone; [
 | `crates/buddy` | Buddy frame allocator |
 | `kernel/src/mm/` | Frames, heap, Sv32 page tables, MMIO window |
 | `kernel/src/ktest.rs` | In-kernel test runner |
+| `kernel/src/proc/` | Tasks, context switch, scheduler |
+| `kernel/src/sync/{wait,mutex}.rs` | Wait queues, sleeping mutex |
 | `xtask/` | `cargo xtask build/run/test` |
 
 ## Planned subsystems

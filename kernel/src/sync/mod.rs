@@ -1,7 +1,11 @@
 //! Synchronization primitives.
 
+mod mutex;
 mod spin;
+mod wait;
 
-pub use spin::SpinLock;
 #[allow(unused_imports)]
-pub use spin::SpinLockGuard;
+pub use mutex::{Mutex, MutexGuard};
+#[allow(unused_imports)]
+pub use spin::{SpinLock, SpinLockGuard};
+pub use wait::WaitQueue;

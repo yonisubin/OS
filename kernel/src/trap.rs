@@ -4,7 +4,12 @@ use crate::arch::riscv32::trap::{dump, Cause, TrapFrame};
 
 pub fn handle(tf: &mut TrapFrame, cause: Cause, stval: usize) {
     match cause {
-        Cause::TimerInterrupt => crate::timer::on_interrupt(),
+        Cause::TimerInterrupt => {
+            crate::timer::on_interrupt();
+            if crate::proc::sched::on_tick() {
+                crate::proc::yield_now();
+            }
+        }
         Cause::Breakpoint if !tf.is_user() => {
             // Used by the boot self-test: report and skip the instruction.
             println!("trap: breakpoint at {:#010x} handled", tf.sepc);

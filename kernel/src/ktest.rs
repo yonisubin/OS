@@ -22,6 +22,9 @@ const TESTS: &[Test] = &[
     t!(crate::mm::tests::paging_map_translate_unmap),
     t!(crate::mm::tests::paging_switch_address_space),
     t!(crate::mm::tests::kernel_text_is_read_only),
+    t!(crate::proc::tests::threads_interleave_under_preemption),
+    t!(crate::proc::tests::mutex_contention),
+    t!(crate::proc::tests::exit_codes_and_reaping),
 ];
 
 pub const PASS_MARKER: &str = "[ktest] all passed";

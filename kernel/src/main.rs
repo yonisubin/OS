@@ -15,6 +15,7 @@ mod drivers;
 mod ktest;
 mod mm;
 mod panic;
+mod proc;
 mod sbi;
 mod sync;
 mod timer;
@@ -27,7 +28,6 @@ pub const BOOT_OK_MARKER: &str = "[rux32] boot ok";
 
 /// Rust entry point, called from `_start` with `.bss` zeroed and a stack.
 #[no_mangle]
-#[cfg_attr(feature = "ktest", allow(unreachable_code))]
 pub extern "C" fn kmain(hart_id: usize, dtb: usize) -> ! {
     rv::trap::init();
     println!();
@@ -94,21 +94,29 @@ pub extern "C" fn kmain(hart_id: usize, dtb: usize) -> ! {
 
     let timebase = fdt.timebase_frequency().unwrap_or(10_000_000) as u64;
     timer::init(timebase);
-    rv::enable_interrupts();
-    while timer::ticks() < 5 {
-        rv::wait_for_interrupt();
-    }
+
+    proc::spawn_kernel_thread("kinit", kinit);
+    // This boot stack now becomes hart 0's scheduler stack.
+    proc::sched::run()
+}
+
+/// First kernel thread: finishes bring-up once scheduling works.
+fn kinit() {
+    timer::sleep_ticks(5);
     println!(
-        "timer  : {} ticks at {} Hz, uptime {} ms",
+        "timer  : {} ticks at {} Hz, uptime {} ms, {} context switches",
         timer::ticks(),
         timer::HZ,
-        timer::uptime_ns() / 1_000_000
+        timer::uptime_ns() / 1_000_000,
+        proc::sched::context_switches()
     );
 
     #[cfg(feature = "ktest")]
     ktest::run_all();
 
-    println!("{BOOT_OK_MARKER}");
-    rv::disable_interrupts();
-    sbi::shutdown(false)
+    #[cfg(not(feature = "ktest"))]
+    {
+        println!("{BOOT_OK_MARKER}");
+        sbi::shutdown(false);
+    }
 }
