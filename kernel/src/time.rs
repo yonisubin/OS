@@ -22,3 +22,8 @@ pub unsafe fn init_goldfish(base: usize) {
 pub fn realtime_ns() -> u64 {
     *BOOT_REALTIME.lock() + crate::timer::uptime_ns()
 }
+
+/// Sets the wall clock (`clock_settime(CLOCK_REALTIME)`).
+pub fn set_realtime_ns(ns: u64) {
+    *BOOT_REALTIME.lock() = ns.saturating_sub(crate::timer::uptime_ns());
+}

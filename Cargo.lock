@@ -12,6 +12,7 @@ version = "0.1.0"
 dependencies = [
  "abi",
  "rxc",
+ "textkit",
  "ulib",
 ]
 
@@ -77,6 +78,10 @@ version = "0.1.0"
 dependencies = [
  "rxc",
 ]
+
+[[package]]
+name = "textkit"
+version = "0.1.0"
 
 [[package]]
 name = "ulib"

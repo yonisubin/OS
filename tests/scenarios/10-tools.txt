@@ -1,0 +1,65 @@
+# Everyday tools: archives, text processing, editors, pagers, manuals.
+> mkdir -p /tmp/t10/src && cd /tmp/t10
+> seq 1 2000 > src/numbers.txt; echo hello > src/hi.txt
+> tar czf a.tgz src && tar tzf a.tgz | sort
+< src/hi.txt
+< src/numbers.txt
+> mkdir out && tar xzf a.tgz -C out && cmp src/numbers.txt out/src/numbers.txt && echo tar-roundtrip-ok
+< tar-roundtrip-ok
+> gzip -k src/numbers.txt && gunzip -c src/numbers.txt.gz | tail -n 1
+< 2000
+> sha256sum src/hi.txt
+< 5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03
+> printf 'b 2\na 1\nc 3\n' | sort -k2n | awk '{ s = s $1 } END { print s }'
+< abc
+> sed -i 's/hello/bye/' src/hi.txt && cat src/hi.txt
+< bye
+> find /tmp/t10 -name '*.txt' -type f | wc -l
+< 4
+> ls /bin | grep -c '^sh$'
+< 1
+> echo one two three | xargs -n 1 echo item | tail -n 1
+< item three
+> diff src/hi.txt out/src/hi.txt
+< < bye
+< > hello
+# vi: insert a line, yank and put it, save.
+>> vi /tmp/t10/v.txt\r
+~ 0.5
+>>> ivi-line-$((40+2))
+~ 0.3
+>>> \e
+~ 0.3
+>>> yyp:wq\r
+= prompt
+> cat /tmp/t10/v.txt | wc -l; head -n 1 /tmp/t10/v.txt
+< 2
+< vi-line-$((40+2))
+# edit (nano-like): type a line and save with Ctrl-O, exit with Ctrl-X.
+>> edit /tmp/t10/e.txt\r
+~ 0.5
+>>> written-by-edit
+>>> \x0f
+~ 0.3
+>>> \r
+~ 0.3
+>>> \x18
+= prompt
+> cat /tmp/t10/e.txt
+< written-by-edit
+# less and man start and quit.
+>> seq 1 500 | less\r
+~ 0.5
+>>> G
+~ 0.3
+>>> q
+= prompt
+>> man grep\r
+~ 0.8
+>>> q
+= prompt
+> man -k archive
+< tar
+> top -b -n 1 | head -n 1
+< top -
+> cd / && rm -rf /tmp/t10

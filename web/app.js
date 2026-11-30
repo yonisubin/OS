@@ -32,7 +32,9 @@ worker.onmessage = (e) => {
       break;
   }
 };
-worker.postMessage({ type: "start" });
+// The console size cannot be detected over a serial line, so it is passed
+// to the kernel as boot arguments.
+worker.postMessage({ type: "start", ttyArgs: `tty.rows=${term.rows} tty.cols=${term.cols}` });
 
 // ---- keyboard ----
 let ctrl = false;
@@ -48,7 +50,10 @@ function send(s) {
   worker.postMessage({ type: "input", data: enc.encode(s) });
 }
 
-const KEYS = { esc: "\x1b", tab: "\t", up: "\x1b[A", down: "\x1b[B", left: "\x1b[D", right: "\x1b[C" };
+const KEYS = {
+  esc: "\x1b", tab: "\t", up: "\x1b[A", down: "\x1b[B", left: "\x1b[D", right: "\x1b[C",
+  home: "\x1b[H", end: "\x1b[F", pgup: "\x1b[5~", pgdn: "\x1b[6~", del: "\x1b[3~",
+};
 
 function focusInput() {
   kbd.focus({ preventScroll: true });
@@ -69,10 +74,16 @@ kbd.addEventListener("keydown", (e) => {
   else if (e.key === "ArrowDown") s = KEYS.down;
   else if (e.key === "ArrowLeft") s = KEYS.left;
   else if (e.key === "ArrowRight") s = KEYS.right;
+  else if (e.key === "Home") s = KEYS.home;
+  else if (e.key === "End") s = KEYS.end;
+  else if (e.key === "PageUp") s = KEYS.pgup;
+  else if (e.key === "PageDown") s = KEYS.pgdn;
+  else if (e.key === "Delete") s = KEYS.del;
   else if (e.ctrlKey && e.key.length === 1) {
     const c = e.key.toUpperCase().charCodeAt(0);
     if (c >= 64 && c < 96) s = String.fromCharCode(c - 64);
-  }
+    else if (e.key === " ") s = "\0";
+  } else if (e.altKey && e.key.length === 1) s = "\x1b" + e.key;
   if (s !== null) {
     e.preventDefault();
     send(s);

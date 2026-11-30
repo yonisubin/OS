@@ -481,3 +481,7 @@ pub fn syslog_read(clear: bool) -> SysResult<alloc::vec::Vec<u8>> {
 pub fn syslog_clear() -> SysResult<()> {
     sc!(nr::SYSLOG, abi::syslog::CLEAR, 0, 0).map(|_| ())
 }
+
+pub fn clock_settime(clock: u32, ts: &abi::Timespec) -> SysResult<()> {
+    sc!(nr::CLOCK_SETTIME, clock, ts as *const abi::Timespec).map(|_| ())
+}

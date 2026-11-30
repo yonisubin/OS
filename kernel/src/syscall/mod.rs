@@ -124,6 +124,7 @@ fn call(n: usize, a: [usize; 6], tf: &mut TrapFrame) -> KResult<Ret> {
 
         nr::NANOSLEEP => v(misc::nanosleep(a[0], a[1])),
         nr::CLOCK_GETTIME => v(misc::clock_gettime(a[0] as u32, a[1])),
+        nr::CLOCK_SETTIME => v(misc::clock_settime(a[0] as u32, a[1])),
         nr::GETTIMEOFDAY => v(misc::gettimeofday(a[0])),
         nr::TIMES => v(misc::times(a[0])),
         nr::UNAME => v(misc::uname(a[0])),

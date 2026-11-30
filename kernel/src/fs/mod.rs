@@ -90,6 +90,9 @@ pub fn init_ramfs_root() {
         }
         if e.mode as u32 & S_IFMT == S_IFDIR {
             dir.mkdir_p(name).expect("initrd directory");
+        } else if e.mode as u32 & S_IFMT == abi::mode::S_IFLNK {
+            let target = core::str::from_utf8(e.data).unwrap_or("");
+            let _ = dir.symlink(name, target, 0, 0);
         } else {
             dir.add_file(name, e.mode as u32, e.data)
                 .expect("initrd file");

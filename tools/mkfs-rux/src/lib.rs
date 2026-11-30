@@ -49,6 +49,13 @@ fn add(fs: &mut Ext2<Vec<u8>>, path: &str, mode: u16, data: &[u8]) -> ext2::Resu
         }
         return Ok(());
     }
+    if mode & S_IFMT == ext2::S_IFLNK {
+        if fs.lookup(parent, name).is_err() {
+            let target = core::str::from_utf8(data).unwrap_or("");
+            fs.symlink(parent, name, target, 0, 0)?;
+        }
+        return Ok(());
+    }
     if let Ok(existing) = fs.lookup(parent, name) {
         fs.truncate(existing, 0)?;
         fs.write(existing, 0, data)?;

@@ -51,3 +51,9 @@ pub fn civil(t: i64) -> (i64, u32, u32, u32, u32, u32, u32) {
         weekday,
     )
 }
+
+/// Sets the wall clock (root only).
+pub fn set_time(secs: i64) -> sys::SysResult<()> {
+    let ts = abi::Timespec { sec: secs, nsec: 0 };
+    sys::clock_settime(abi::clock::REALTIME, &ts)
+}

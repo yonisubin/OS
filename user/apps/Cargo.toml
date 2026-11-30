@@ -10,3 +10,4 @@ autobins = true
 ulib = { path = "../ulib" }
 abi = { path = "../../crates/abi" }
 rxc = { path = "../../crates/rxc" }
+textkit = { path = "../../crates/textkit" }

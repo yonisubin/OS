@@ -1,0 +1,49 @@
+.TH INTRO 1 "Rux32" "Rux32 manual"
+.SH NAME
+intro \- introduction to the Rux32 commands
+.SH DESCRIPTION
+Rux32 is a small UNIX-like operating system for 32-bit RISC-V, written in
+Rust. This page lists the commands by area. Use
+.B man
+.I command
+for details,
+.B apropos
+.I word
+to search, and
+.B help
+for the shell syntax.
+.SS Shell and help
+sh, help, man, apropos, which, type, history, alias
+.SS Files and directories
+ls, cp, mv, rm, mkdir, rmdir, ln, touch, stat, find, du, df, tree, file,
+readlink, realpath, mktemp, install, truncate, dd, shred, chmod, chown
+.SS Viewing and editing text
+cat, less, more, head, tail, edit (nano), vi, wc, nl, tac, rev, od, xxd,
+hexdump, strings
+.SS Text processing
+grep, sed, awk, sort, uniq, cut, paste, join, comm, tr, fold, fmt, expand,
+unexpand, column, split, diff, cmp, tee, xargs
+.SS Archives and checksums
+tar, gzip, gunzip, zcat, md5sum, sha1sum, sha256sum, cksum, base64
+.SS Processes and system
+ps, top, kill, killall, pgrep, pkill, pidof, nice, renice, nohup, timeout,
+time, watch, jobs, fg, bg, free, uptime, vmstat, lsof, dmesg, uname,
+hostname, date, cal, sleep, sync, mount, umount, reboot, poweroff
+.SS Users
+id, whoami, su, passwd, useradd, userdel, groups
+.SS Programming
+rxc (Rux32's own compiler for a subset of Rust), expr, bc, seq, factor,
+shuf, test, printf, echo
+.SH FILES
+.TP
+/etc/profile
+login shell start-up file
+.TP
+~/.profile, ~/.shrc
+per-user start-up files
+.TP
+/usr/share/man
+manual pages
+.SH SEE ALSO
+.BR sh (1),
+.BR man (1)

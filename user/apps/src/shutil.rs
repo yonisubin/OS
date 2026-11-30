@@ -248,7 +248,10 @@ fn arg_num(v: Option<&String>) -> (i64, bool) {
     };
     match r {
         Ok(n) => (if neg { -n } else { n }, true),
-        Err(_) => (0, false),
+        Err(_) => match t.parse::<f64>() {
+            Ok(f) if f.is_finite() => (textkit::fmath::trunc(f) as i64, true),
+            _ => (0, false),
+        },
     }
 }
 
@@ -464,9 +467,8 @@ pub fn printf(fmt: &str, args: &[String], err: &mut dyn FnMut(&str)) -> (String,
                     let p = prec.unwrap_or(6);
                     let mut s = match conv {
                         'f' | 'F' => format!("{v:.p$}"),
-                        'e' => format!("{v:.p$e}"),
-                        'E' => format!("{v:.p$E}"),
-                        _ => format!("{v}"),
+                        'e' | 'E' => textkit::fmath::fmt_e(v, p, conv == 'E'),
+                        _ => textkit::fmath::fmt_g(v, p, conv == 'G'),
                     };
                     if v >= 0.0 && plus {
                         s.insert(0, '+');
