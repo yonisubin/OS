@@ -4,7 +4,7 @@ name: Web version
 
 on:
   push:
-    branches: [main, master]
+    branches: [main, master, ccr-c804ea19-78dau7]
   workflow_dispatch:
 
 permissions:
