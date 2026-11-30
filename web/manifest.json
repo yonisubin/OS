@@ -1,0 +1,12 @@
+{
+  "name": "Rux32",
+  "short_name": "Rux32",
+  "description": "A UNIX-like OS for 32-bit RISC-V written in Rust, running in your browser.",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#0d1117",
+  "theme_color": "#0d1117",
+  "icons": [
+    { "src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }
+  ]
+}

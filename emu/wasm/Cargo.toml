@@ -1,0 +1,12 @@
+[package]
+name = "rux-emu-wasm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "WebAssembly build of rux-emu for the browser version of Rux32"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+rux-emu-core = { path = "../core" }

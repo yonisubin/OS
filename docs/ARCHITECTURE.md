@@ -113,6 +113,23 @@ This document tracks the kernel's actual design. It grows with each milestone; [
 - **Disk.** Written sectors are tracked (`take_dirty_sectors`). The CLI writes them back to the image file; the browser stores them in IndexedDB.
 - **Testing.** `cargo xtask test --emu` runs the whole suite on rux-emu, and CI runs it on both QEMU and rux-emu.
 
+## W3: browser and mobile version
+
+`cargo xtask web` builds a static site into `target/web` (about 4.3 MiB):
+- `rux-emu.wasm`: `emu/wasm`, the emulator core behind a plain C-ABI interface (no bindings generator).
+- `kernel.elf`: a release kernel.
+- `disk.sparse`: a 32 MiB ext2 root image, stored as its non-zero 4 KiB blocks only.
+- `web/`: the page, a dependency-free terminal (`terminal.js`), a Web Worker that runs the machine (`worker.js`), a PWA manifest and a service worker.
+
+How the page works:
+- **Worker.** The machine runs in a Web Worker and the page stays responsive. When the guest is idle (`wfi`), the worker sleeps until the next timer tick or keypress.
+- **Persistence.** Disk changes are saved to IndexedDB as 4 KiB blocks and laid over the base image on the next visit. A new OS build (new `version.json`) discards them.
+- **Phones.** A key bar provides Ctrl, Esc, Tab, ^C/^Z/^D and symbols. A hidden textarea collects input from on-screen keyboards. The web version boots with `quiet`.
+- **Self-test button.** It reboots with `init.test=1`, runs `forktest` and `selftest` in the guest, and shows PASS or FAIL.
+- **Offline.** The service worker caches the app and OS image, keyed by build version.
+
+To try it locally, run `cargo xtask web serve` and open http://127.0.0.1:8032. `cargo xtask web test` runs a headless Chromium (Playwright) test at desktop and Pixel 7 sizes: boot, run a command, reload to check persistence, and the self-test (phone). CI runs it as well. `.github/workflows/pages.yml` publishes the site to GitHub Pages once Pages is enabled for the repository.
+
 ## Source map
 
 | Path | Purpose |

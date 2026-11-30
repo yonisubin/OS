@@ -1,0 +1,127 @@
+// Main thread: terminal, keyboard, buttons. The machine runs in worker.js.
+"use strict";
+
+const term = new MiniTerminal(document.getElementById("term"));
+window.term = term; // for automated tests
+const termEl = document.getElementById("term");
+const kbd = document.getElementById("kbd");
+const statusEl = document.getElementById("status");
+const btnSelftest = document.getElementById("btn-selftest");
+const btnReboot = document.getElementById("btn-reboot");
+const btnReset = document.getElementById("btn-reset");
+const enc = new TextEncoder();
+
+function setStatus(text, kind = "") {
+  statusEl.textContent = text;
+  statusEl.className = "status" + (kind ? " " + kind : "");
+}
+
+const worker = new Worker("worker.js");
+worker.onmessage = (e) => {
+  const m = e.data;
+  switch (m.type) {
+    case "output": term.write(m.data); break;
+    case "status": setStatus(m.text, m.kind); break;
+    case "selftest":
+      btnSelftest.disabled = false;
+      setStatus(m.passed ? "Self-test PASSED" : "Self-test FAILED", m.passed ? "ok" : "bad");
+      window.selftestResult = m.passed ? "PASS" : "FAIL";
+      break;
+    case "poweroff":
+      setStatus("Powered off. Press Reboot to start again.");
+      break;
+  }
+};
+worker.postMessage({ type: "start" });
+
+// ---- keyboard ----
+let ctrl = false;
+const ctrlBtn = document.querySelector('[data-mod="ctrl"]');
+
+function send(s) {
+  if (ctrl && s.length === 1) {
+    const c = s.toUpperCase().charCodeAt(0);
+    if (c >= 64 && c < 96) s = String.fromCharCode(c - 64);
+    ctrl = false;
+    ctrlBtn.classList.remove("on");
+  }
+  worker.postMessage({ type: "input", data: enc.encode(s) });
+}
+
+const KEYS = { esc: "\x1b", tab: "\t", up: "\x1b[A", down: "\x1b[B", left: "\x1b[D", right: "\x1b[C" };
+
+function focusInput() {
+  kbd.focus({ preventScroll: true });
+}
+
+termEl.addEventListener("click", focusInput);
+kbd.addEventListener("focus", () => termEl.classList.add("focused"));
+kbd.addEventListener("blur", () => termEl.classList.remove("focused"));
+
+kbd.addEventListener("keydown", (e) => {
+  if (e.isComposing) return;
+  let s = null;
+  if (e.key === "Enter") s = "\r";
+  else if (e.key === "Backspace") s = "\x7f";
+  else if (e.key === "Tab") s = "\t";
+  else if (e.key === "Escape") s = "\x1b";
+  else if (e.key === "ArrowUp") s = KEYS.up;
+  else if (e.key === "ArrowDown") s = KEYS.down;
+  else if (e.key === "ArrowLeft") s = KEYS.left;
+  else if (e.key === "ArrowRight") s = KEYS.right;
+  else if (e.ctrlKey && e.key.length === 1) {
+    const c = e.key.toUpperCase().charCodeAt(0);
+    if (c >= 64 && c < 96) s = String.fromCharCode(c - 64);
+  }
+  if (s !== null) {
+    e.preventDefault();
+    send(s);
+  }
+});
+
+// Printable text (desktop typing, mobile keyboards, paste, dictation).
+kbd.addEventListener("input", () => {
+  const v = kbd.value;
+  kbd.value = "";
+  if (v) send(v.replace(/\n/g, "\r"));
+});
+
+document.getElementById("keys").addEventListener("click", (e) => {
+  const b = e.target.closest("button");
+  if (!b) return;
+  if (b.dataset.mod === "ctrl") {
+    ctrl = !ctrl;
+    b.classList.toggle("on", ctrl);
+  } else if (b.dataset.key) {
+    send(KEYS[b.dataset.key]);
+  } else if (b.dataset.seq) {
+    send(b.dataset.seq);
+  }
+  focusInput();
+});
+
+// ---- buttons ----
+btnSelftest.addEventListener("click", () => {
+  btnSelftest.disabled = true;
+  window.selftestResult = "RUNNING";
+  setStatus("Running self-test…");
+  term.write("\r\n--- self-test: rebooting with init.test=1 ---\r\n");
+  worker.postMessage({ type: "selftest" });
+});
+btnReboot.addEventListener("click", () => {
+  term.write("\r\n--- reboot ---\r\n");
+  worker.postMessage({ type: "reboot" });
+  focusInput();
+});
+btnReset.addEventListener("click", () => {
+  if (!confirm("Discard all changes to the Rux32 disk and reboot?")) return;
+  term.write("\r\n--- disk reset ---\r\n");
+  worker.postMessage({ type: "reset-disk" });
+});
+
+// Offline support.
+if ("serviceWorker" in navigator && location.protocol !== "file:") {
+  navigator.serviceWorker.register("sw.js").catch(() => {});
+}
+
+focusInput();

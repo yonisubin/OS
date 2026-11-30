@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["kernel", "xtask", "crates/*", "tools/*", "emu/core", "emu/cli", "user/ulib", "user/apps"]
+members = ["kernel", "xtask", "crates/*", "tools/*", "emu/core", "emu/cli", "emu/wasm", "user/ulib", "user/apps"]
 # `cargo build` at the root builds host tools only; the kernel is built for
 # RISC-V through `cargo xtask build`.
 default-members = ["xtask"]

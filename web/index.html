@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<title>Rux32 Terminal</title>
+<meta name="description" content="Rux32, a UNIX-like operating system for 32-bit RISC-V written in Rust, running in your browser.">
+<meta name="theme-color" content="#0d1117">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon.svg">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="bar">
+  <div class="brand"><span class="logo" aria-hidden="true">R</span><span>Rux32</span></div>
+  <div class="status" id="status" role="status" aria-live="polite">Loading…</div>
+  <nav class="actions">
+    <button id="btn-selftest" type="button" title="Boot in test mode and run the in-guest test suite">Run self-test</button>
+    <button id="btn-reboot" type="button">Reboot</button>
+    <button id="btn-reset" type="button" title="Discard your changes to the disk">Reset disk</button>
+  </nav>
+</header>
+<main class="term-wrap">
+  <div id="term" class="term" tabindex="0" aria-label="Rux32 terminal"></div>
+  <textarea id="kbd" class="kbd" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" aria-label="Terminal input"></textarea>
+</main>
+<div class="keys" id="keys" role="toolbar" aria-label="Extra keys">
+  <button data-mod="ctrl" type="button">Ctrl</button>
+  <button data-key="esc" type="button">Esc</button>
+  <button data-key="tab" type="button">Tab</button>
+  <button data-seq="&#x03;" type="button" title="Interrupt">^C</button>
+  <button data-seq="&#x1a;" type="button" title="Suspend">^Z</button>
+  <button data-seq="&#x04;" type="button" title="End of input">^D</button>
+  <button data-seq="|" type="button">|</button>
+  <button data-seq="/" type="button">/</button>
+  <button data-seq="-" type="button">-</button>
+  <button data-seq="~" type="button">~</button>
+  <button data-seq="&amp;" type="button">&amp;</button>
+  <button data-seq="&gt;" type="button">&gt;</button>
+  <button data-key="up" type="button" aria-label="Up">↑</button>
+  <button data-key="down" type="button" aria-label="Down">↓</button>
+</div>
+<script src="terminal.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

@@ -27,7 +27,17 @@ root@rux32:~$ ps
   - All of it is built on the `ulib` runtime, with no libc.
 - **Toolchain:** stable `rustc`/LLVM targeting `riscv32imac-unknown-none-elf`. The project's own compiler, `rxc`, comes in a later milestone (see the plan).
 - **Emulator:** `rux-emu`, a RISC-V emulator written in Rust that boots the same kernel. No QEMU needed, and it is the basis for the browser and mobile version.
-- **Status:** milestones M0–M10 and W2 are done. See [docs/PLAN.md](docs/PLAN.md) for the plan and the remaining milestones (browser/mobile version, installers, own compiler).
+- **Status:** milestones M0–M10, W2 and W3 are done. See [docs/PLAN.md](docs/PLAN.md) for the plan and the remaining milestones (installers, own compiler).
+
+## Try it in a browser (desktop or phone)
+
+```sh
+cargo xtask web serve      # then open http://127.0.0.1:8032
+```
+
+The same kernel runs in the page on `rux-emu` compiled to WebAssembly. Files you create are saved in the browser, a key bar helps on phones, and **Run self-test** checks the system. To publish it, enable GitHub Pages for the repository (Settings, Pages, Source: GitHub Actions). The `Web version` workflow then deploys it on pushes to the default branch.
+
+<img src="docs/screenshot-phone.png" alt="Rux32 running on a phone-sized screen" width="280">
 
 ## Quick start
 
@@ -77,7 +87,8 @@ poweroff
 | `user/ulib`, `user/apps` | User runtime library and programs |
 | `user/rootfs/` | Files copied into the root file system (`/etc/...`) |
 | `tools/mkfs-rux/` | Host tool that creates and reads ext2 images |
-| `emu/` | `rux-emu`: RV32 emulator (core library and CLI) |
+| `emu/` | `rux-emu`: RV32 emulator (core library, CLI, WebAssembly build) |
+| `web/` | Browser front end (terminal, worker, PWA) |
 | `xtask/` | Build, run and test orchestration |
 | `tests/scenarios/` | Scripted shell sessions run by `cargo xtask test` |
 | `docs/` | Plan, architecture, ABI and system calls |

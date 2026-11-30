@@ -60,6 +60,13 @@ name = "rux-emu-core"
 version = "0.1.0"
 
 [[package]]
+name = "rux-emu-wasm"
+version = "0.1.0"
+dependencies = [
+ "rux-emu-core",
+]
+
+[[package]]
 name = "ulib"
 version = "0.1.0"
 dependencies = [

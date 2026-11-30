@@ -1,0 +1,219 @@
+// Runs the rux-emu WebAssembly machine and persists disk changes in
+// IndexedDB (as 4 KiB blocks on top of the downloaded base image).
+"use strict";
+
+const BLOCK = 4096;
+let wasm = null;
+let base = null; // { version, ram_mb }
+let timer = null;
+let running = false;
+let selftest = null; // { text: "" } while a self-test runs
+const pendingBlocks = new Set();
+let lastPersist = 0;
+
+function post(m, transfer) { self.postMessage(m, transfer || []); }
+function status(text, kind) { post({ type: "status", text, kind }); }
+
+// ---- IndexedDB ----
+function openDb() {
+  return new Promise((resolve, reject) => {
+    const r = indexedDB.open("rux32", 1);
+    r.onupgradeneeded = () => {
+      r.result.createObjectStore("blocks");
+      r.result.createObjectStore("meta");
+    };
+    r.onsuccess = () => resolve(r.result);
+    r.onerror = () => reject(r.error);
+  });
+}
+let dbp = null;
+function db() { return (dbp ??= openDb()); }
+async function tx(store, mode, fn) {
+  const d = await db();
+  return new Promise((resolve, reject) => {
+    const t = d.transaction(store, mode);
+    const res = fn(t.objectStore(store));
+    t.oncomplete = () => resolve(res && "result" in res ? res.result : undefined);
+    t.onerror = () => reject(t.error);
+  });
+}
+async function loadSavedBlocks(version) {
+  try {
+    const meta = await tx("meta", "readonly", (s) => s.get("version"));
+    if (meta !== version) {
+      await tx("blocks", "readwrite", (s) => s.clear());
+      await tx("meta", "readwrite", (s) => s.put(version, "version"));
+      return new Map();
+    }
+    const d = await db();
+    return await new Promise((resolve) => {
+      const out = new Map();
+      const c = d.transaction("blocks").objectStore("blocks").openCursor();
+      c.onsuccess = () => {
+        const cur = c.result;
+        if (cur) { out.set(cur.key, cur.value); cur.continue(); } else resolve(out);
+      };
+      c.onerror = () => resolve(out);
+    });
+  } catch { return new Map(); }
+}
+
+// ---- wasm helpers ----
+function mem() { return new Uint8Array(wasm.memory.buffer); }
+function copyIn(bytes) {
+  const p = wasm.wasm_alloc(bytes.length);
+  mem().set(bytes, p);
+  return [p, bytes.length];
+}
+
+function expandSparse(buf) {
+  const v = new DataView(buf);
+  const magic = new TextDecoder().decode(new Uint8Array(buf, 0, 8));
+  if (magic !== "RUXSPRS1") throw new Error("bad disk image");
+  const total = v.getUint32(8, true), bs = v.getUint32(12, true), n = v.getUint32(16, true);
+  const disk = new Uint8Array(total);
+  let o = 20;
+  for (let i = 0; i < n; i++) {
+    const idx = v.getUint32(o, true);
+    disk.set(new Uint8Array(buf, o + 4, bs), idx * bs);
+    o += 4 + bs;
+  }
+  return disk;
+}
+
+async function boot(bootargs) {
+  status("Downloading Rux32…");
+  base = await (await fetch("version.json", { cache: "no-cache" })).json();
+  const [wasmBytes, kernel, sparse] = await Promise.all([
+    fetch("rux-emu.wasm").then((r) => r.arrayBuffer()),
+    fetch("kernel.elf").then((r) => r.arrayBuffer()),
+    fetch("disk.sparse").then((r) => r.arrayBuffer()),
+  ]);
+  const { instance } = await WebAssembly.instantiate(wasmBytes, {});
+  wasm = instance.exports;
+  const disk = expandSparse(sparse);
+  const saved = await loadSavedBlocks(base.version);
+  for (const [idx, data] of saved) disk.set(data, idx * BLOCK);
+  status(saved.size ? `Booting (restored ${saved.size} changed disk blocks)…` : "Booting…");
+  const k = copyIn(new Uint8Array(kernel));
+  const d = copyIn(disk);
+  const a = copyIn(new TextEncoder().encode(bootargs || ""));
+  const ok = wasm.machine_new(k[0], k[1], d[0], d[1], a[0], a[1], base.ram_mb);
+  wasm.wasm_free(k[0], k[1]); wasm.wasm_free(d[0], d[1]); wasm.wasm_free(a[0], a[1]);
+  if (!ok) { status("Could not start the kernel", "bad"); return; }
+  status("Running", "ok");
+  start();
+}
+
+function reboot(bootargs) {
+  stop();
+  const a = copyIn(new TextEncoder().encode(bootargs ?? "quiet"));
+  wasm.machine_reboot(a[0], a[1]);
+  wasm.wasm_free(a[0], a[1]);
+  status(selftest ? "Running self-test…" : "Running", selftest ? "" : "ok");
+  start();
+}
+
+// ---- run loop ----
+const chan = new MessageChannel();
+chan.port1.onmessage = () => loop();
+function soon() { chan.port2.postMessage(0); }
+function start() { running = true; soon(); }
+function stop() { running = false; if (timer) { clearTimeout(timer); timer = null; } }
+
+function drainOutput() {
+  const n = wasm.output_len();
+  if (!n) return;
+  const out = mem().slice(wasm.output_ptr(), wasm.output_ptr() + n);
+  wasm.output_clear();
+  if (selftest) selftest.text += new TextDecoder().decode(out);
+  post({ type: "output", data: out }, [out.buffer]);
+}
+
+function collectDirty() {
+  const n = wasm.dirty_len();
+  if (!n) return;
+  const list = new Uint32Array(wasm.memory.buffer, wasm.dirty_ptr(), n);
+  for (const s of list) pendingBlocks.add(Math.floor((s * 512) / BLOCK));
+  wasm.dirty_clear();
+}
+
+async function persist() {
+  if (!pendingBlocks.size || selftest) return;
+  const blocks = [...pendingBlocks];
+  pendingBlocks.clear();
+  const disk = mem();
+  const dp = wasm.disk_ptr();
+  const data = blocks.map((b) => disk.slice(dp + b * BLOCK, dp + (b + 1) * BLOCK));
+  try {
+    await tx("blocks", "readwrite", (s) => blocks.forEach((b, i) => s.put(data[i], b)));
+  } catch { /* storage may be unavailable (private mode) */ }
+}
+
+function loop() {
+  if (!running) return;
+  const t0 = performance.now();
+  let st = 0;
+  while (performance.now() - t0 < 16) {
+    st = wasm.machine_run(100000, performance.now(), Date.now());
+    if (st !== 0) break;
+  }
+  drainOutput();
+  collectDirty();
+  if (performance.now() - lastPersist > 1000) { lastPersist = performance.now(); persist(); }
+  if (selftest) checkSelftest();
+  if (st === 0) soon();
+  else if (st === 1) {
+    const wait = Math.max(0, Math.min(50, wasm.machine_wake_at() - performance.now()));
+    timer = setTimeout(() => { timer = null; loop(); }, wait);
+  } else if (st === 2) {
+    running = false;
+    persist();
+    if (selftest) finishSelftest();
+    else post({ type: "poweroff" });
+  } else if (st === 3) {
+    persist();
+    reboot("quiet");
+  }
+}
+
+function checkSelftest() {
+  const t = selftest.text;
+  if (t.includes("[init] all tests passed") || t.includes("[init] tests FAILED")) {
+    // init powers off right after printing; finish when it does.
+  }
+}
+
+function finishSelftest() {
+  const passed = selftest.text.includes("[init] all tests passed");
+  selftest = null;
+  post({ type: "selftest", passed });
+  reboot("quiet");
+}
+
+self.onmessage = async (e) => {
+  const m = e.data;
+  switch (m.type) {
+    case "start":
+      try { await boot("quiet"); } catch (err) { status("Failed to start: " + err.message, "bad"); }
+      break;
+    case "input":
+      if (!wasm) return;
+      { const a = copyIn(m.data); wasm.machine_input(a[0], a[1]); wasm.wasm_free(a[0], a[1]); }
+      if (running && timer) { clearTimeout(timer); timer = null; soon(); }
+      else if (!running) { /* powered off */ }
+      break;
+    case "reboot":
+      if (wasm) { await persist(); reboot("quiet"); }
+      break;
+    case "selftest":
+      if (wasm) { await persist(); selftest = { text: "" }; reboot("init.test=1 quiet"); }
+      break;
+    case "reset-disk":
+      stop();
+      try { await tx("blocks", "readwrite", (s) => s.clear()); } catch { /* ignore */ }
+      pendingBlocks.clear();
+      await boot("quiet");
+      break;
+  }
+};

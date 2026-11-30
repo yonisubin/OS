@@ -1,0 +1,39 @@
+# Publishes the browser version (cargo xtask web) to GitHub Pages.
+# Enable it once in the repository: Settings -> Pages -> Source: GitHub Actions.
+name: Web version
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust (version pinned by rust-toolchain.toml)
+        run: rustup show
+      - name: Build the web version
+        run: cargo xtask web
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: target/web
+  deploy:
+    needs: build
+    runs-on: ubuntu-24.04
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

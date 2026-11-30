@@ -1,6 +1,7 @@
 //! Rux32 build orchestrator: `cargo xtask <command>`.
 
 mod scenario;
+mod web;
 
 use std::env;
 use std::io::Read;
@@ -30,6 +31,9 @@ Commands:
 
   --emu       Use the built-in emulator (rux-emu) instead of QEMU
   scenarios   Run only the shell scenarios (RUX32_SCENARIO=name to filter)
+  web [serve] [test]  Build the browser version into target/web; `serve`
+              hosts it on http://127.0.0.1:8032, `test` runs the headless
+              browser test (desktop and phone)
   addr2line <addr>...  Map kernel addresses to function names
   help        Show this message
 
@@ -93,6 +97,7 @@ fn main() {
             scenario::run_all_with(&kernel, Some(&img), &root().join("tests/scenarios"));
         }
         "addr2line" => addr2line(&opts, &free),
+        "web" => web::web(&opts, &free),
         "help" | "-h" | "--help" => println!("{USAGE}"),
         other => fail(&format!("unknown command `{other}`\n\n{USAGE}")),
     }
@@ -116,13 +121,13 @@ fn out_dir() -> PathBuf {
     d
 }
 
-fn cargo() -> Command {
+pub fn cargo() -> Command {
     let mut c = Command::new(env::var("CARGO").unwrap_or_else(|_| "cargo".into()));
     c.current_dir(root());
     c
 }
 
-fn check(status: std::io::Result<std::process::ExitStatus>, what: &str) {
+pub fn check(status: std::io::Result<std::process::ExitStatus>, what: &str) {
     match status {
         Ok(s) if s.success() => {}
         Ok(s) => fail(&format!("{what} failed ({s})")),
@@ -277,7 +282,7 @@ fn build_all(opts: &Opts, features: &[&str], name: &str) -> PathBuf {
     build_all_with(opts, features, name).0
 }
 
-fn build_all_files(opts: &Opts) -> (PathBuf, Vec<(String, u16, Vec<u8>)>) {
+pub fn build_all_files(opts: &Opts) -> (PathBuf, Vec<(String, u16, Vec<u8>)>) {
     build_all_with(opts, &[], "kernel")
 }
 
