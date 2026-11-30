@@ -17,10 +17,7 @@ pub fn platform() -> String {
         "windows" => "windows",
         _ => "linux",
     };
-    let arch = match std::env::consts::ARCH {
-        "aarch64" => "aarch64",
-        a => a,
-    };
+    let arch = std::env::consts::ARCH;
     format!("{os}-{arch}")
 }
 
