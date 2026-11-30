@@ -321,6 +321,59 @@ pub mod signal {
         pub mask: u32,
     }
 
+    /// Short names, as used by `kill -l` and `trap` (without "SIG").
+    pub const ABBREV: &[(u32, &str)] = &[
+        (SIGHUP, "HUP"),
+        (SIGINT, "INT"),
+        (SIGQUIT, "QUIT"),
+        (SIGILL, "ILL"),
+        (SIGTRAP, "TRAP"),
+        (SIGABRT, "ABRT"),
+        (SIGBUS, "BUS"),
+        (SIGFPE, "FPE"),
+        (SIGKILL, "KILL"),
+        (SIGUSR1, "USR1"),
+        (SIGSEGV, "SEGV"),
+        (SIGUSR2, "USR2"),
+        (SIGPIPE, "PIPE"),
+        (SIGALRM, "ALRM"),
+        (SIGTERM, "TERM"),
+        (SIGCHLD, "CHLD"),
+        (SIGCONT, "CONT"),
+        (SIGSTOP, "STOP"),
+        (SIGTSTP, "TSTP"),
+        (SIGTTIN, "TTIN"),
+        (SIGTTOU, "TTOU"),
+        (SIGWINCH, "WINCH"),
+    ];
+
+    /// Parses a signal number or name (`TERM`, `SIGTERM`, `term`, `15`).
+    pub fn from_name(s: &str) -> Option<u32> {
+        if let Ok(n) = s.parse::<u32>() {
+            return (n < 32).then_some(n);
+        }
+        let mut buf = [0u8; 8];
+        let up = s
+            .strip_prefix("SIG")
+            .or_else(|| s.strip_prefix("sig"))
+            .unwrap_or(s);
+        if up.len() > buf.len() {
+            return None;
+        }
+        for (i, b) in up.bytes().enumerate() {
+            buf[i] = b.to_ascii_uppercase();
+        }
+        let up = core::str::from_utf8(&buf[..up.len()]).ok()?;
+        ABBREV.iter().find(|(_, n)| *n == up).map(|(s, _)| *s)
+    }
+
+    pub fn abbrev(sig: u32) -> &'static str {
+        ABBREV
+            .iter()
+            .find(|(s, _)| *s == sig)
+            .map_or("?", |(_, n)| n)
+    }
+
     pub fn name(sig: u32) -> &'static str {
         match sig {
             SIGHUP => "Hangup",

@@ -1,0 +1,47 @@
+# Interactive shell: line editing, history, completion, multi-line input.
+# ">> keys" sends raw key presses (\e = Escape, \r = Enter, \t = Tab).
+
+# Insert in the middle of a line: "echo $((4+2))" -> "echo $((40+2))".
+>> echo $((4+2))\e[D\e[D\e[D\e[D0\r
+< 42
+# History: run, recall with Up, and with !!.
+> echo $((1000+234))
+< 1234
+>> \e[A\r
+< 1234
+> !!
+< 1234
+> history 3
+< echo $((1000+234))
+# Reverse search.
+>> \x121000\r
+< 1234
+# Ctrl-A/Ctrl-E/Ctrl-K/Ctrl-U editing.
+>> garbage\x15echo $((3*3))\r
+< 9
+>> X$((2*50))\x01echo \x05\r
+< X100
+# Tab completion of commands and file names.
+> echo completion-ok-77 > /tmp/tabfile
+>> cat /tmp/tabf\t\r
+< completion-ok-77
+>> ech\t$((5*5))\r
+< 25
+# Ctrl-C abandons the line.
+>> this is not run\x03
+> echo status=$?
+< status=130
+# Multi-line input: here-document and a function.
+>> cat <<END\r$((6*7))-heredoc\rEND\r
+< 42-heredoc
+>> twice() {\r  echo "$1$1"\r}\r
+> twice ab
+< abab
+> case rux in r*) echo case-ok;; esac
+< case-ok
+> alias ll='ls -l /etc/hostname'
+> ll
+< hostname
+> type twice
+< twice is a function
+> rm /tmp/tabfile

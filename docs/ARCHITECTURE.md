@@ -169,6 +169,25 @@ The compiler is available in three places:
   - supplementary groups (used in permission checks), `get/setpriority` (niceness scales the time slice);
   - `sethostname`, `syslog`.
 
+## U2: the interactive shell
+
+`user/apps/src/bin/sh.rs` is a POSIX-style shell. It covers:
+- **Grammar:** pipelines, lists, `if`/`while`/`until`/`for`/`case`, functions (`name()` and `function name`, with `local` and `return`), and redirections on compound commands.
+- **Here-documents:** `<<`, `<<-`, `<<'EOF'`, and here-strings `<<<`. Bodies are read by the lexer at the end of the line, then fed through a pipe, or through an unlinked temporary file when large.
+- **Expansions:** `${V:-w}`, `${V:=w}`, `${V:+w}`, `${V:?w}`, `${#V}`, `${V%p}`, `${V%%p}`, `${V#p}`, `${V##p}`, `${V/p/r}`, `${V//p/r}` and `${V:off:len}`; backquotes; a correct `"$@"`; `$RANDOM`.
+- **Aliases** are expanded by the parser in command position. Scripts and sourced files are parsed and run one complete command at a time, so an alias or function defined on one line applies on the next.
+- **Signals and options:** `trap` (signals and `EXIT`; handlers only set a flag, and the trap runs between commands), `set -e` and `set -x`.
+- **Builtins:** `echo`, `printf`, `test`/`[` (the code is shared with the stand-alone programs in `apps::shutil`), `getopts`, `eval` and `command`.
+- **Interactive use:** `user/apps/src/lineedit.rs` is a line editor with Emacs keys, a kill ring, history (`~/.sh_history`, `!!`/`!n`/`!prefix`, ^R search) and Tab completion (commands, then file names).
+  - It switches the terminal to raw mode only while a line is edited.
+  - Typing at the end of a line just echoes the character, so the output looks like plain terminal echo. Other edits redraw the line, and the redraw handles lines longer than one row.
+- **Start-up files:** a login shell reads `/etc/profile` then `~/.profile`; interactive shells also read `$ENV` or `~/.shrc`. The prompt `PS1` supports `\u \h \w \W \$ \e \[ \]`.
+- **Terminal size:** the console size comes from the `tty.rows=`/`tty.cols=` boot arguments.
+
+Tests:
+- `/usr/share/tests/sh/*.sh` are scripts with expected `.out` files, run by `selftest`.
+- Scenario `09-shell.txt` drives the editor with raw key presses (its `>>` lines).
+
 ## Source map
 
 | Path | Purpose |

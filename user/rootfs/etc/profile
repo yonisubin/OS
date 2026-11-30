@@ -1,4 +1,12 @@
-# Login shell start-up file.
+# Login shell start-up file (read by "sh -l" and by the shell init starts).
 export PATH=/bin:/sbin
-export HOME=/root
+export HOME=${HOME:-/root}
 export TERM=vt100
+export PAGER=less
+export EDITOR=edit
+# Prompt: user@host:dir (green and blue). \[ \] mark invisible text.
+PS1='\[\e[1;32m\]\u@\h\[\e[0m\]:\[\e[1;34m\]\w\[\e[0m\]$ '
+alias ll='ls -l'
+alias la='ls -a'
+alias l='ls'
+alias ..='cd ..'

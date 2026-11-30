@@ -170,6 +170,56 @@ fn system_info() -> Result<(), String> {
     Ok(())
 }
 
+/// Runs every /usr/share/tests/sh/NAME.sh and compares its output with
+/// NAME.out.
+fn shell_scripts() -> Result<(), String> {
+    const D: &str = "/usr/share/tests/sh";
+    let mut names: Vec<String> = err(fs::read_dir(D), D)?
+        .into_iter()
+        .filter_map(|e| e.name.strip_suffix(".sh").map(String::from))
+        .collect();
+    names.sort();
+    check(!names.is_empty(), "no shell tests found")?;
+    for n in names {
+        let script = format!("{D}/{n}.sh");
+        let want = err(
+            fs::read_to_string(&format!("{D}/{n}.out")),
+            "expected output",
+        )?;
+        let [r, w] = err(sys::pipe(), "pipe")?;
+        let pid = match err(sys::fork(), "fork")? {
+            0 => {
+                let _ = sys::close(r);
+                let _ = sys::dup2(w, 1);
+                let _ = sys::dup2(w, 2);
+                let _ = sys::close(w);
+                let e = process::exec("/bin/sh", &["sh", &script]);
+                eprintln!("exec sh: {e}");
+                process::exit(127);
+            }
+            pid => pid,
+        };
+        let _ = sys::close(w);
+        let got = String::from_utf8_lossy(&err(io::read_to_end(r), "read")?).into_owned();
+        let _ = sys::close(r);
+        err(process::wait(pid), "wait")?;
+        if got != want {
+            let gl: Vec<&str> = got.lines().collect();
+            let wl: Vec<&str> = want.lines().collect();
+            let i = (0..gl.len().max(wl.len()))
+                .find(|&i| gl.get(i) != wl.get(i))
+                .unwrap_or(0);
+            return Err(format!(
+                "{n}.sh line {}: got {:?}, want {:?}",
+                i + 1,
+                gl.get(i).unwrap_or(&"<end>"),
+                wl.get(i).unwrap_or(&"<end>")
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn broken_pipe() -> Result<(), String> {
     let [r, w] = err(sys::pipe(), "pipe")?;
     let _ = sys::close(r);
@@ -347,6 +397,7 @@ const TESTS: &[Test] = &[
     ("pipes", pipes),
     ("broken_pipe", broken_pipe),
     ("poll_pipe", poll_pipe),
+    ("shell_scripts", shell_scripts),
     ("system_info", system_info),
     ("signal_handlers", signal_handlers),
     ("segfault_kills_child", segfault_kills_child),
