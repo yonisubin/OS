@@ -117,7 +117,7 @@ impl FdtBuilder {
 }
 
 /// Device tree describing the emulated machine (QEMU `virt` addresses).
-pub fn machine_dtb(ram_size: u32, bootargs: &str, has_disk: bool) -> Vec<u8> {
+pub fn machine_dtb(ram_size: u32, bootargs: &str, has_disk: bool, has_display: bool) -> Vec<u8> {
     use crate::bus::*;
     let mut b = FdtBuilder::new();
     b.begin("")
@@ -173,11 +173,19 @@ pub fn machine_dtb(ram_size: u32, bootargs: &str, has_disk: bool) -> Vec<u8> {
         .cells("reg", &[0, SYSCON_BASE, 0, 0x1000])
         .strs("compatible", &["sifive,test1", "sifive,test0", "syscon"])
         .end();
+    let mut slots = Vec::new();
     if has_disk {
-        b.begin("virtio_mmio@10001000")
-            .cells("interrupts", &[VIRTIO_IRQ])
+        slots.push(BLK_SLOT);
+    }
+    if has_display {
+        slots.extend([GPU_SLOT, KEYBOARD_SLOT, TABLET_SLOT]);
+    }
+    for slot in slots {
+        let base = VIRTIO_BASE + slot * 0x1000;
+        b.begin(&format!("virtio_mmio@{base:x}"))
+            .cells("interrupts", &[VIRTIO_IRQ + slot])
             .cells("interrupt-parent", &[2])
-            .cells("reg", &[0, VIRTIO_BASE, 0, 0x1000])
+            .cells("reg", &[0, base, 0, 0x1000])
             .str("compatible", "virtio,mmio")
             .end();
     }

@@ -81,6 +81,6 @@ Each ends with `cargo xtask test` green on QEMU and `rux-emu`, and docs updated.
 - Guest: `cargo xtask test` on QEMU and `rux-emu`, including `10-gui.txt`, which boots with `gui=1`, injects input via `--input-script`, takes `--screenshot` PPMs and compares hashes (tolerant: hash of a known region, e.g. a test window).
 - Manual: `cargo xtask run --gui` (QEMU window: drag windows, type in `term`, run `ls`), `cargo xtask web serve` on desktop and a phone (tap, drag, soft keyboard, reload keeps files).
 
-## First step
+## Progress
 
-Start G1: virtio slot refactor in `bus.rs`, `gpu.rs` device with unit tests, then the `--screenshot` CLI flag — no kernel or shared-file edits yet, so zero conflict risk with the other session.
+G1 is done (see [GUI.md](GUI.md)). Next: G2.

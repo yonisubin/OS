@@ -1,17 +1,28 @@
 //! rux-emu: boot Rux32 in the built-in RV32 emulator.
 //!
-//!   rux-emu [--disk disk.img] [--append "args"] [--mem MiB] kernel.elf
+//!   rux-emu [--disk disk.img] [--append "args"] [--mem MiB] [--display WxH]
+//!           [--input-script FILE] [--screenshot FILE] kernel.elf
 //!
 //! The console is the terminal (raw mode when interactive). Quit with
 //! Ctrl-A then X. Disk writes are saved back to the image file.
+//!
+//! `--display` adds a virtio GPU, keyboard and tablet. There is no window
+//! yet: `--input-script` plays timed input events (see
+//! `rux_emu_core::script`) and `--screenshot` saves the screen as a PPM
+//! image when the machine stops.
 
+use rux_emu_core::script::{self, Step};
 use rux_emu_core::{Config, Machine, RunState};
 use std::io::{IsTerminal, Read, Write};
 use std::sync::mpsc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 fn usage() -> ! {
-    eprintln!("usage: rux-emu --user prog [args]\n       rux-emu [--disk disk.img] [--append \"args\"] [--mem MiB] [--timeout secs] kernel.elf");
+    eprintln!(
+        "usage: rux-emu --user prog [args]\n       \
+         rux-emu [--disk disk.img] [--append \"args\"] [--mem MiB] [--timeout secs]\n               \
+         [--display WxH] [--input-script file] [--screenshot file.ppm] kernel.elf"
+    );
     std::process::exit(2);
 }
 
@@ -74,8 +85,21 @@ fn main() {
     let mut mem = 128u32;
     let mut kernel_path = None;
     let mut timeout: Option<f64> = None;
+    let mut display: Option<(u32, u32)> = None;
+    let mut script_path = None;
+    let mut screenshot_path: Option<String> = None;
     while let Some(a) = args.next() {
         match a.as_str() {
+            "--display" => {
+                let v = args.next().unwrap_or_else(|| usage());
+                display = Some(
+                    v.split_once('x')
+                        .and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)))
+                        .unwrap_or_else(|| usage()),
+                );
+            }
+            "--input-script" => script_path = Some(args.next().unwrap_or_else(|| usage())),
+            "--screenshot" => screenshot_path = Some(args.next().unwrap_or_else(|| usage())),
             "--disk" => disk_path = Some(args.next().unwrap_or_else(|| usage())),
             "--append" => append = args.next().unwrap_or_else(|| usage()),
             "--timeout" => timeout = args.next().and_then(|t| t.parse().ok()),
@@ -102,6 +126,30 @@ fn main() {
         })
     });
 
+    let steps: Vec<Step> = match &script_path {
+        Some(p) => {
+            let text = std::fs::read_to_string(p).unwrap_or_else(|e| {
+                eprintln!("rux-emu: {p}: {e}");
+                std::process::exit(1)
+            });
+            script::parse(&text).unwrap_or_else(|e| {
+                eprintln!("rux-emu: {p}: {e}");
+                std::process::exit(1)
+            })
+        }
+        None => Vec::new(),
+    };
+    if (script_path.is_some() || screenshot_path.is_some()) && display.is_none() {
+        display = Some((640, 480));
+    }
+    let shoot = |m: &Machine, path: &str| {
+        if let Some(img) = m.screenshot_ppm() {
+            if let Err(e) = std::fs::write(path, img) {
+                eprintln!("\r\nrux-emu: {path}: {e}");
+            }
+        }
+    };
+
     // Keyboard input thread.
     let (tx, rx) = mpsc::channel::<Vec<u8>>();
     std::thread::spawn(move || {
@@ -123,12 +171,14 @@ fn main() {
     let start = Instant::now();
     let mut out = std::io::stdout();
     let mut ctrl_a = false;
+    let mut next_step = 0; // scripts keep their timeline across reboots
     'boot: loop {
         let cfg = Config {
             kernel: kernel.clone(),
             disk: disk.clone(),
             bootargs: append.clone(),
             ram_mb: mem,
+            display,
         };
         let mut m = Machine::new(&cfg).unwrap_or_else(|e| {
             drop(RawTerminal(false));
@@ -151,7 +201,20 @@ fn main() {
                 }
             }
         };
+        let finish = |m: &Machine| {
+            if let Some(p) = &screenshot_path {
+                shoot(m, p);
+            }
+        };
         loop {
+            // Scripted input that is due.
+            let now_ms = start.elapsed().as_millis() as u64;
+            while let Some(s) = steps.get(next_step).filter(|s| s.at_ms <= now_ms) {
+                if let Some(path) = script::apply(&mut m, &s.action) {
+                    shoot(&m, &path);
+                }
+                next_step += 1;
+            }
             // Input.
             let mut wait = Duration::ZERO;
             loop {
@@ -168,6 +231,7 @@ fn main() {
                         ctrl_a = false;
                         if b == b'x' || b == b'X' {
                             save(&mut m);
+                            finish(&m);
                             drop(raw);
                             println!("\r\nrux-emu: terminated");
                             return;
@@ -184,6 +248,7 @@ fn main() {
             }
             if timeout.is_some_and(|t| start.elapsed().as_secs_f64() > t) {
                 save(&mut m);
+                finish(&m);
                 drop(raw);
                 eprintln!("\r\nrux-emu: timed out");
                 std::process::exit(124);
@@ -206,7 +271,11 @@ fn main() {
                 RunState::Running => {}
                 RunState::Idle { wake_at_ns } => {
                     let now = start.elapsed().as_nanos() as u64;
-                    let d = Duration::from_nanos(wake_at_ns.saturating_sub(now).min(50_000_000));
+                    let mut wake = wake_at_ns;
+                    if let Some(s) = steps.get(next_step) {
+                        wake = wake.min(s.at_ms * 1_000_000);
+                    }
+                    let d = Duration::from_nanos(wake.saturating_sub(now).min(50_000_000));
                     // Sleep until the next timer event or keyboard input.
                     if let Ok(bytes) = rx.recv_timeout(d) {
                         m.push_input(&bytes);
@@ -214,6 +283,7 @@ fn main() {
                 }
                 RunState::PowerOff => {
                     save(&mut m);
+                    finish(&m);
                     break 'boot;
                 }
                 RunState::Reboot => {

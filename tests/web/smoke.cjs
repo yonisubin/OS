@@ -40,6 +40,21 @@ async function run(name, contextOptions, { selftest }) {
   await waitText(page, `saved-${name}`, 60000);
   console.log(`[${name}] disk changes survived a reload`);
 
+  // Graphical screen: present, switchable, takes pointer and key input
+  // without breaking the terminal. (Pixels come with the G2 kernel driver.)
+  const size = await page.evaluate(() => window.display.available && document.getElementById("screen").getBoundingClientRect());
+  if (!size) throw new Error("no display device");
+  await page.click("#btn-view");
+  await page.waitForFunction(() => window.display.active);
+  const box = await page.locator("#screen").boundingBox();
+  if (!box || box.width < 100 || box.height < 75) throw new Error(`screen too small: ${JSON.stringify(box)}`);
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+  await page.keyboard.press("KeyA");
+  await page.click("#btn-view");
+  await typeLine(page, "echo back-$((2 + 3))");
+  await waitText(page, "back-5", 60000);
+  console.log(`[${name}] screen view ok (${Math.round(box.width)}x${Math.round(box.height)} css px)`);
+
   if (selftest) {
     await page.click("#btn-selftest");
     await page.waitForFunction(() => window.selftestResult === "PASS" || window.selftestResult === "FAIL", null, {

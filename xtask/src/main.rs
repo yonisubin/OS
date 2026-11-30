@@ -26,12 +26,14 @@ Usage: cargo xtask <command> [options]
 Commands:
   build       Build user programs, the initrd and the kernel  [--release]
   run         Build and boot from target/rux32/disk.img (created when missing
-              or out of date)          [--release] [--gdb] [--fresh] [--ram] [--emu]
+              or out of date)  [--release] [--gdb] [--fresh] [--ram] [--emu] [--gui]
   image       (Re)create target/rux32/disk.img
   test        Host tests, in-kernel tests, boot self-tests and
               shell scenarios                          [--release] [--emu]
 
   --emu       Use the built-in emulator (rux-emu) instead of QEMU
+  --gui       Add a display, keyboard and tablet (virtio GPU and input);
+              QEMU opens a window, the serial console stays in the terminal
   scenarios   Run only the shell scenarios (RUX32_SCENARIO=name to filter)
   web [serve] [test]  Build the browser version into target/web; `serve`
               hosts it on http://127.0.0.1:8032, `test` runs the headless
@@ -50,6 +52,7 @@ pub struct Opts {
     pub gdb: bool,
     pub fresh: bool,
     pub ram: bool,
+    pub gui: bool,
 }
 
 /// Size of the generated disk image.
@@ -64,6 +67,7 @@ fn main() {
         gdb: false,
         fresh: false,
         ram: false,
+        gui: false,
     };
     let mut free = Vec::new();
     for a in args {
@@ -73,6 +77,7 @@ fn main() {
             "--fresh" => opts.fresh = true,
             "--ram" => opts.ram = true,
             "--emu" => opts.emu = true,
+            "--gui" => opts.gui = true,
             other if other.starts_with("--") => {
                 fail(&format!("unknown option `{other}`\n\n{USAGE}"))
             }
@@ -354,6 +359,10 @@ pub struct Machine<'a> {
 }
 
 static USE_EMU: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Whether machines get a display and input devices (`--gui`).
+static GUI: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Display size used with `--gui` on rux-emu.
+const GUI_SIZE: &str = "800x600";
 
 /// Builds the rux-emu emulator and selects it instead of QEMU.
 fn use_emu() {
@@ -381,6 +390,9 @@ pub fn qemu(m: &Machine) -> Command {
         if !m.append.is_empty() {
             c.args(["--append", m.append]);
         }
+        if GUI.load(std::sync::atomic::Ordering::Relaxed) {
+            c.args(["--display", GUI_SIZE]);
+        }
         c.arg(m.kernel);
         return c;
     }
@@ -391,14 +403,22 @@ fn qemu_command(m: &Machine) -> Command {
     let mut c = Command::new("qemu-system-riscv32");
     c.args(["-machine", "virt", "-m", "128M", "-smp", "1"])
         .args(["-bios", &bios()])
-        .args(["-nographic", "-kernel"])
-        .arg(m.kernel);
+        // Modern (version 2) virtio-mmio, which the kernel requires.
+        .args(["-global", "virtio-mmio.force-legacy=false"]);
+    if GUI.load(std::sync::atomic::Ordering::Relaxed) {
+        c.args(["-serial", "mon:stdio"])
+            .args(["-device", "virtio-gpu-device"])
+            .args(["-device", "virtio-keyboard-device"])
+            .args(["-device", "virtio-tablet-device"]);
+    } else {
+        c.arg("-nographic");
+    }
+    c.arg("-kernel").arg(m.kernel);
     if !m.append.is_empty() {
         c.args(["-append", m.append]);
     }
     if let Some(d) = m.disk {
-        c.args(["-global", "virtio-mmio.force-legacy=false"])
-            .arg("-drive")
+        c.arg("-drive")
             .arg(format!("file={},format=raw,id=hd0,if=none", d.display()))
             .args(["-device", "virtio-blk-device,drive=hd0"]);
     }
@@ -408,6 +428,15 @@ fn qemu_command(m: &Machine) -> Command {
 fn run(opts: &Opts) {
     if opts.emu {
         use_emu();
+    }
+    if opts.gui {
+        GUI.store(true, std::sync::atomic::Ordering::Relaxed);
+        if opts.emu {
+            println!(
+                "note: rux-emu has no window yet; the display ({GUI_SIZE}) is only \
+                 visible in the web version or with `rux-emu --screenshot`"
+            );
+        }
     }
     let (kernel, files) = build_all_files(opts);
     let img = out_dir().join("disk.img");

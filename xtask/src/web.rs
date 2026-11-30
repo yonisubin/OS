@@ -45,6 +45,7 @@ pub fn build(_opts: &Opts) -> PathBuf {
         gdb: false,
         fresh: false,
         ram: false,
+        gui: false,
     };
     let (kernel, files) = crate::build_all_files(&release);
     check(
