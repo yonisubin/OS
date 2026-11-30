@@ -1,0 +1,6 @@
+[package]
+name = "rxc"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "rxc: Rux32's own compiler for a subset of Rust, producing RV32IM ELF executables"

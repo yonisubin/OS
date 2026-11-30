@@ -1,6 +1,7 @@
 //! Rux32 build orchestrator: `cargo xtask <command>`.
 
 mod bundle;
+mod rxc_test;
 mod scenario;
 mod web;
 
@@ -37,6 +38,7 @@ Commands:
               browser test (desktop and phone)
   bundle      Build the release bundle for this platform
               (target/bundle/rux32-<platform>.tar.gz or .zip)
+  rxc-test    Golden tests of the rxc compiler (vs rustc)  (RXC_TEST=name)
   addr2line <addr>...  Map kernel addresses to function names
   help        Show this message
 
@@ -101,6 +103,7 @@ fn main() {
         }
         "addr2line" => addr2line(&opts, &free),
         "web" => web::web(&opts, &free),
+        "rxc-test" => rxc_test::run(),
         "bundle" => {
             bundle::bundle(&opts);
         }
@@ -454,6 +457,9 @@ fn test(opts: &Opts) {
             .status(),
         "host tests",
     );
+
+    println!("==> rxc golden tests (rxc vs rustc)");
+    rxc_test::run();
 
     println!("==> in-kernel tests (ktest)");
     let kernel = build_kernel_with(opts, &["ktest"], "kernel-ktest", None);

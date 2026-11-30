@@ -11,6 +11,7 @@ name = "apps"
 version = "0.1.0"
 dependencies = [
  "abi",
+ "rxc",
  "ulib",
 ]
 
@@ -67,6 +68,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "rxc"
+version = "0.1.0"
+
+[[package]]
+name = "rxc-cli"
+version = "0.1.0"
+dependencies = [
+ "rxc",
+]
+
+[[package]]
 name = "ulib"
 version = "0.1.0"
 dependencies = [
@@ -78,4 +90,6 @@ name = "xtask"
 version = "0.1.0"
 dependencies = [
  "mkfs-rux",
+ "rux-emu-core",
+ "rxc",
 ]

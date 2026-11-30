@@ -11,7 +11,7 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 fn usage() -> ! {
-    eprintln!("usage: rux-emu [--disk disk.img] [--append \"args\"] [--mem MiB] [--timeout secs] kernel.elf");
+    eprintln!("usage: rux-emu --user prog [args]\n       rux-emu [--disk disk.img] [--append \"args\"] [--mem MiB] [--timeout secs] kernel.elf");
     std::process::exit(2);
 }
 
@@ -41,7 +41,33 @@ impl Drop for RawTerminal {
     }
 }
 
+/// `rux-emu --user prog [args...]`: run one Rux32 program in user mode.
+fn user_mode(args: &[String]) -> ! {
+    let Some(prog) = args.first() else { usage() };
+    let elf = std::fs::read(prog).unwrap_or_else(|e| {
+        eprintln!("rux-emu: {prog}: {e}");
+        std::process::exit(1)
+    });
+    let mut stdin = Vec::new();
+    if !std::io::stdin().is_terminal() {
+        let _ = std::io::stdin().read_to_end(&mut stdin);
+    }
+    let argv: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
+    let r = rux_emu_core::user::run_user_program(&elf, &argv, &stdin, 2_000_000_000);
+    let _ = std::io::stdout().write_all(&r.stdout);
+    let _ = std::io::stderr().write_all(&r.stderr);
+    if let Some(e) = r.error {
+        eprintln!("rux-emu: {e}");
+        std::process::exit(125);
+    }
+    std::process::exit(r.exit_code)
+}
+
 fn main() {
+    let all: Vec<String> = std::env::args().skip(1).collect();
+    if all.first().map(|s| s.as_str()) == Some("--user") {
+        user_mode(&all[1..]);
+    }
     let mut args = std::env::args().skip(1);
     let mut disk_path = None;
     let mut append = String::new();

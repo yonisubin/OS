@@ -1,0 +1,13 @@
+[package]
+name = "rxc-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Host command-line front end of rxc"
+
+[[bin]]
+name = "rxc"
+path = "src/main.rs"
+
+[dependencies]
+rxc = { path = "../../crates/rxc" }

@@ -8,6 +8,7 @@
 pub mod bus;
 pub mod cpu;
 pub mod fdt;
+pub mod user;
 
 use bus::{Bus, Power, RAM_BASE};
 use cpu::{Cpu, Event};

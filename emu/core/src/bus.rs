@@ -370,8 +370,30 @@ impl VirtioBlk {
 // ---------------------------------------------------------------------------
 // Bus
 
+/// Flat user memory for the user-mode runner (see `user.rs`).
+pub struct UserMem {
+    pub low: Vec<u8>,
+    pub stack: Vec<u8>,
+    pub stack_base: u32,
+}
+
+impl UserMem {
+    pub fn slice(&mut self, a: u32, n: u32) -> Option<&mut [u8]> {
+        let end = a.checked_add(n)?;
+        if (end as usize) <= self.low.len() {
+            return self.low.get_mut(a as usize..end as usize);
+        }
+        if a >= self.stack_base {
+            let o = (a - self.stack_base) as usize;
+            return self.stack.get_mut(o..o + n as usize);
+        }
+        None
+    }
+}
+
 pub struct Bus {
     pub ram: Vec<u8>,
+    pub user: Option<UserMem>,
     pub uart: Uart,
     pub plic: Plic,
     pub blk: VirtioBlk,
@@ -384,6 +406,7 @@ impl Bus {
     pub fn new(ram_size: usize) -> Bus {
         Bus {
             ram: vec![0; ram_size],
+            user: None,
             uart: Uart::default(),
             plic: Plic::default(),
             blk: VirtioBlk::default(),
@@ -404,6 +427,12 @@ impl Bus {
     }
 
     pub fn read(&mut self, pa: u32, size: u32) -> Option<u32> {
+        if let Some(u) = self.user.as_mut() {
+            let b = u.slice(pa, size)?;
+            let mut v = [0u8; 4];
+            v[..size as usize].copy_from_slice(b);
+            return Some(u32::from_le_bytes(v));
+        }
         if let Some(o) = self.ram_off(pa, size) {
             let r = &self.ram;
             return Some(match size {
@@ -416,6 +445,15 @@ impl Bus {
     }
 
     pub fn write(&mut self, pa: u32, size: u32, v: u32) -> bool {
+        if let Some(u) = self.user.as_mut() {
+            return match u.slice(pa, size) {
+                Some(b) => {
+                    b.copy_from_slice(&v.to_le_bytes()[..size as usize]);
+                    true
+                }
+                None => false,
+            };
+        }
         if let Some(o) = self.ram_off(pa, size) {
             let b = v.to_le_bytes();
             self.ram[o..o + size as usize].copy_from_slice(&b[..size as usize]);

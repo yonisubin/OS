@@ -1,0 +1,12 @@
+# Rux32's own compiler, running inside Rux32: edit, compile, run.
+> cd /tmp
+> echo 'fn main() { let v = vec![1, 2, 3]; println!("hi {} sum {}", 6 * 7, v[0] + v[1] + v[2]); }' > hi.rs
+> rxc hi.rs && ./hi
+< hi 42 sum 6
+> rxc /usr/src/rxc/02_fib.rs -o fib && ./fib
+< fib(40) = 102334155
+> rxc /usr/src/rxc/14_matching.rs -o m && ./m | tail -n 1
+< nested 5
+> echo 'fn main() { let x: i32 = "no"; }' > bad.rs; rxc bad.rs
+< mismatched types
+> cd

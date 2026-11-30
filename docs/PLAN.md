@@ -267,7 +267,22 @@ Suggested order of work: M0 → M10 in sequence (the OS), then M11 → M12 (the 
 
 **Why a custom emulator.** QEMU cannot run in a phone browser. Writing the emulator in Rust keeps the whole project in one language, and the emulator only has to model the devices Rux32 uses. Its machine description matches the QEMU `virt` board, so the same kernel binary runs unchanged on both. Running CI on both also catches bugs that would be hidden by one emulator's quirks.
 
-## 12. Next steps
+## 12. Status
+
+| Milestone | Status |
+|---|---|
+| M0–M10 | Done |
+| W1–W3 | Done. The release workflow runs on `v*` tags; GitHub Pages must be enabled for the web version. |
+| M11 | Done |
+| M12 | Partly done |
+| S1–S4 | Not started |
+
+Where the work differs from the plan:
+- **SBI.** `rux-emu` implements the SBI itself instead of running OpenSBI.
+- **rxc architecture.** `rxc` is one crate that generates code from a typed AST. It does not use the planned SSA IR with optimizer passes.
+- **M12.** `rxc` runs inside Rux32 and compiles programs there, so you can edit, compile and run entirely in the OS. It is not yet written in its own subset, so it cannot bootstrap itself (see ARCHITECTURE.md).
+
+## 13. Earlier next steps (historical)
 
 - **M0 is done:** the workspace, toolchain pin, `cargo xtask build/run/test`, the kernel linker script, a minimal `_start` → `kmain` that prints over the SBI console and shuts down, and CI.
 - **Next:** M1 (UART driver, DTB parsing, trap vector, timer ticks). W1 (release bundles and installers) can start in parallel.

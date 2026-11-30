@@ -1,0 +1,9 @@
+Example programs for rxc, Rux32's own Rust compiler. Try:
+
+    cd /tmp
+    rxc /usr/src/rxc/02_fib.rs -o fib && ./fib
+
+or write your own:
+
+    echo 'fn main() { println!("hi {}", 6 * 7); }' > hi.rs
+    rxc hi.rs && ./hi

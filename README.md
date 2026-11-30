@@ -25,9 +25,11 @@ root@rux32:~$ ps
 - **Userland:**
   - `init`, a shell with pipes, redirections, control flow, `$(...)`, globbing and jobs, and about 50 utilities.
   - All of it is built on the `ulib` runtime, with no libc.
-- **Toolchain:** stable `rustc`/LLVM targeting `riscv32imac-unknown-none-elf`. The project's own compiler, `rxc`, comes in a later milestone (see the plan).
+- **Toolchains:**
+  - The OS is built with stable `rustc`/LLVM (`riscv32imac-unknown-none-elf`).
+  - Rux32 also has its **own compiler, `rxc`**, which compiles a subset of Rust straight to RISC-V executables. It runs on the host and inside Rux32: `rxc hello.rs && ./hello`.
 - **Emulator:** `rux-emu`, a RISC-V emulator written in Rust that boots the same kernel. No QEMU needed, and it is the basis for the browser and mobile version.
-- **Status:** milestones M0–M10 and W1–W3 are done. See [docs/PLAN.md](docs/PLAN.md) for the plan and the remaining milestones (the project's own compiler, `rxc`).
+- **Status:** milestones M0–M11 and W1–W3 are done. M12 is partly done: rxc runs inside Rux32, but it cannot yet compile itself. See [docs/PLAN.md](docs/PLAN.md) for the plan.
 
 ## Install (no build needed)
 
@@ -79,6 +81,8 @@ cargo xtask run --fresh  # start from a new disk image
 cargo xtask run --ram    # no disk: root file system in RAM
 cargo xtask test         # all tests (host, in-kernel, boot self-tests, shell scenarios)
 cargo xtask image        # (re)create target/rux32/disk.img
+cargo xtask rxc-test     # rxc golden tests (rxc output must match rustc's)
+cargo run -p rxc-cli -- prog.rs -o prog && target/debug/rux-emu --user prog
 ```
 
 Files you create under `/root` persist in `target/rux32/disk.img`. You can inspect the image on the host with `cargo run -p mkfs-rux -- ls target/rux32/disk.img /root`.
@@ -97,6 +101,7 @@ sleep 30                   # then Ctrl-Z, `jobs`, `fg`, Ctrl-C
 su user -c 'touch /etc/x'  # permission denied
 df; free; uptime; ps; mount
 selftest                   # run the in-guest test suite
+cd /tmp; echo 'fn main() { println!("{}", 6 * 7); }' > a.rs; rxc a.rs && ./a
 poweroff
 ```
 
@@ -122,3 +127,4 @@ poweroff
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): how the kernel works
 - [docs/ABI.md](docs/ABI.md): boot, process, memory and structure conventions
 - [docs/SYSCALLS.md](docs/SYSCALLS.md): system call table
+- [docs/RXC_LANGUAGE.md](docs/RXC_LANGUAGE.md): the language accepted by rxc

@@ -130,6 +130,32 @@ How the page works:
 
 To try it locally, run `cargo xtask web serve` and open http://127.0.0.1:8032. `cargo xtask web test` runs a headless Chromium (Playwright) test at desktop and Pixel 7 sizes: boot, run a command, reload to check persistence, and the self-test (phone). CI runs it as well. `.github/workflows/pages.yml` publishes the site to GitHub Pages once Pages is enabled for the repository.
 
+## M11/M12: rxc, Rux32's own Rust compiler
+
+`crates/rxc` (`no_std` + `alloc`) compiles Rux-Rust, the subset frozen in [RXC_LANGUAGE.md](RXC_LANGUAGE.md), straight to RV32IM ELF executables for Rux32. It has no external assembler or linker.
+
+Pipeline:
+1. **`lexer.rs` and `parser.rs`:** tokens, then an AST. The parser is recursive descent with precedence climbing.
+2. **`sema.rs`:** module tree, `use` resolution, item tables, types and C-like layout. Enums are a 32-bit tag followed by the payload.
+3. **`check.rs`:** type checking of one *monomorphized instance* at a time (template style: generics are checked with concrete types, so trait bounds never need to be solved). It covers:
+   - local inference with unification variables;
+   - method resolution with auto-deref and auto-ref;
+   - coercions (`&mut T`→`&T`, `&[T;N]`/`&Vec<T>`→`&[T]`, `&String`→`&str`, `&Box<T>`→`&T`);
+   - match ergonomics;
+   - expansion of `println!`/`format!`/`vec!`/`assert*!` into ordinary calls of the Rux-Rust prelude.
+4. **`gen.rs`:** code generation straight from the typed AST. Every value lives in the stack frame; scalars travel in `a0` and aggregates by address. Arguments are passed on the stack and aggregate results through a hidden pointer. Bounds checks call the prelude's panic.
+5. **`asm.rs`:** instruction encoding, label fix-ups, and an ELF writer with two segments (text RX at `0x10000`, data RW).
+6. **`prelude.rs`:** `Option`, `Result`, `Box`, `Vec`, `String`, str/slice/int/char methods, formatting, panics and a bump allocator. It is written in Rux-Rust on top of a few intrinsics (`__syscall`, `__size_of`, `__memcpy`, fat-pointer helpers).
+
+The compiler is available in three places:
+- `tools/rxc`, the host command-line tool;
+- `/bin/rxc` inside Rux32 (`user/apps/src/bin/rxc.rs`, the same crate built for Rux32 with `ulib`), with examples in `/usr/src/rxc`;
+- `rux-emu --user prog`, which runs a single Rux32 program in user mode with its system calls serviced on the host (used for fast testing).
+
+**Golden tests.** `cargo xtask rxc-test` checks every `tests/rxc/*.rs`. Each is a valid Rust program; the host `rustc` output and the `rxc`-compiled output (run on rux-emu) must match exactly, stdout and exit code alike. There are 25 programs: structs, enums, generics, traits, Box trees, slices, strings, `?`, pattern matching, modules, formatting and panics. Scenario `08-rxc.txt` compiles and runs programs *inside* Rux32.
+
+**Not done yet: M12 bootstrapping.** `rxc` is written in full Rust (closures, iterators, `BTreeMap`, trait objects), not in Rux-Rust, so it cannot compile itself yet. Byte-identical stage 1/stage 2 builds would need the compiler rewritten in the subset, or the subset widened (closures, iterators, traits with dynamic dispatch). Until then the plan's fallback deliverable applies: rxc runs on Rux32 and compiles multi-file Rux-Rust programs there.
+
 ## Source map
 
 | Path | Purpose |
@@ -151,6 +177,8 @@ To try it locally, run `cargo xtask web serve` and open http://127.0.0.1:8032. `
 | `kernel/src/proc/` | Tasks, context switch, scheduler |
 | `kernel/src/sync/{wait,mutex}.rs` | Wait queues, sleeping mutex |
 | `emu/core`, `emu/cli` | rux-emu emulator library and command-line front end |
+| `crates/rxc`, `tools/rxc` | The rxc compiler and its host front end |
+| `tests/rxc/` | rxc golden programs (valid Rust) |
 | `xtask/` | `cargo xtask build/run/test` |
 
 ## Planned subsystems
