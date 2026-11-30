@@ -44,6 +44,7 @@ Calling convention: `ecall` from U-mode, number in `a7`, arguments in `a0`–`a5
 | 93 | exit | implemented |
 | 94 | exit_group | implemented |
 | 101 | nanosleep | implemented |
+| 112 | clock_settime | implemented |
 | 113 | clock_gettime | implemented |
 | 116 | syslog | implemented |
 | 124 | sched_yield | implemented |

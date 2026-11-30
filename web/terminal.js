@@ -47,14 +47,17 @@ class MiniTerminal {
 
   /** Rows and columns that fit the element. */
   measure() {
+    // Measure with a real row so line height matches the rendered rows.
+    const row = document.createElement("div");
+    row.className = "row";
+    row.style.visibility = "hidden";
     const probe = document.createElement("span");
     probe.textContent = "M".repeat(10);
-    probe.style.visibility = "hidden";
-    this.screen.appendChild(probe);
-    const r = probe.getBoundingClientRect();
-    probe.remove();
-    const cw = r.width / 10 || 8;
-    const ch = r.height || 18;
+    row.appendChild(probe);
+    this.screen.appendChild(row);
+    const cw = probe.getBoundingClientRect().width / 10 || 8;
+    const ch = row.getBoundingClientRect().height || 18;
+    row.remove();
     this.cellW = cw;
     this.cellH = ch;
     const style = getComputedStyle(this.el);

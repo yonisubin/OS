@@ -23,7 +23,7 @@ root@rux32:~$ ps
   - A VFS with ext2 on a virtio disk, tmpfs, /proc and /dev, plus pipes and a terminal line discipline.
   - About 65 Linux-numbered system calls.
 - **Userland:**
-  - `init`, a POSIX-style shell, and about 55 utilities. The shell has pipes, redirections, here-documents, `if`/`case`/loops, functions, aliases, traps, `$(...)`, globbing and job control. Its line editor has history, Ctrl-R search and Tab completion.
+  - `init`, a POSIX-style shell, and about 110 programs: coreutils, `grep`/`sed`/`awk`, `tar`/`gzip`, `less`, `man`, the editors `vi` and `edit` (nano-style), `top`, `bc` and more. The shell has pipes, redirections, here-documents, `if`/`case`/loops, functions, aliases, traps, `$(...)`, globbing and job control. Its line editor has history, Ctrl-R search and Tab completion.
   - All of it is built on the `ulib` runtime, with no libc.
 - **Toolchains:**
   - The OS is built with stable `rustc`/LLVM (`riscv32imac-unknown-none-elf`).
@@ -82,6 +82,7 @@ cargo xtask run --ram    # no disk: root file system in RAM
 cargo xtask test         # all tests (host, in-kernel, boot self-tests, shell scenarios)
 cargo xtask image        # (re)create target/rux32/disk.img
 cargo xtask rxc-test     # rxc golden tests (rxc output must match rustc's)
+cargo xtask utils-test   # golden tests of user programs (user-mode emulator)
 cargo run -p rxc-cli -- prog.rs -o prog && target/debug/rux-emu --user prog
 ```
 
@@ -101,6 +102,9 @@ sleep 30                   # then Ctrl-Z, `jobs`, `fg`, Ctrl-C
 su user -c 'touch /etc/x'  # permission denied
 df; free; uptime; ps; mount
 selftest                   # run the in-guest test suite
+man ls                     # manual pages (apropos WORD searches them)
+vi notes.txt               # or: edit notes.txt (nano-style, good on phones)
+top                        # live process view (q quits)
 cd /tmp; echo 'fn main() { println!("{}", 6 * 7); }' > a.rs; rxc a.rs && ./a
 poweroff
 ```

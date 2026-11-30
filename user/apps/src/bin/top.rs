@@ -145,7 +145,8 @@ pub fn main() -> i32 {
         if batch {
             s.push_str(head);
         } else {
-            s.push_str(&format!("\x1b[7m{:<cols$}\x1b[0m", head));
+            let h: String = head.chars().take(cols).collect();
+            s.push_str(&format!("\x1b[7m{h:<cols$}\x1b[0m"));
         }
         s.push('\n');
         let interval = delay_ms.max(100) as u64 / 10;
@@ -178,6 +179,34 @@ pub fn main() -> i32 {
             s.push_str(&line);
             s.push('\n');
         }
+        // Cut every line to the terminal width (no wrapping).
+        let s: String = if batch {
+            s
+        } else {
+            s.split('\n')
+                .map(|l| {
+                    let mut vis = 0;
+                    let mut out = String::new();
+                    let mut esc = false;
+                    for c in l.chars() {
+                        if c == '\x1b' {
+                            esc = true;
+                        }
+                        if !esc {
+                            if vis >= cols {
+                                continue;
+                            }
+                            vis += 1;
+                        } else if c == 'm' || c == 'J' || c == 'H' {
+                            esc = false;
+                        }
+                        out.push(c);
+                    }
+                    out
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
         let _ = io::write_all(1, s.as_bytes());
         msg.clear();
         n += 1;
