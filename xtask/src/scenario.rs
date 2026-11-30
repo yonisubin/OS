@@ -110,11 +110,6 @@ impl Console {
     }
 }
 
-/// Boots once and runs every scenario file in order.
-pub fn run_all(kernel: &Path, dir: &Path) {
-    run_all_with(kernel, None, dir)
-}
-
 pub fn run_all_with(kernel: &Path, disk: Option<&Path>, dir: &Path) {
     let mut files: Vec<_> = std::fs::read_dir(dir)
         .unwrap()

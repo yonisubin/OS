@@ -1,0 +1,9 @@
+[package]
+name = "mkfs-rux"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Create and inspect Rux32 ext2 disk images on the host"
+
+[dependencies]
+ext2 = { path = "../../crates/ext2" }

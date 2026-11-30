@@ -2,7 +2,9 @@
 
 pub mod vfs;
 
+pub mod bcache;
 pub mod dev;
+pub mod ext2fs;
 pub mod file;
 pub mod pipe;
 pub mod procfs;
@@ -32,6 +34,44 @@ impl Default for FsContext {
     fn default() -> Self {
         FsContext {
             cwd: String::from("/"),
+        }
+    }
+}
+
+/// Registered disks (in probe order): vda, vdb, ...
+static DISKS: crate::sync::SpinLock<Vec<Arc<crate::drivers::virtio::blk::VirtioBlk>>> =
+    crate::sync::SpinLock::new(Vec::new());
+
+/// Registers a disk as /dev/vdX (device 254:n).
+pub fn add_disk(disk: Arc<crate::drivers::virtio::blk::VirtioBlk>) {
+    let mut disks = DISKS.lock();
+    let n = disks.len() as u32;
+    let rdev = dev::mkdev(254, n);
+    dev::register_block(
+        rdev,
+        Arc::new(ext2fs::BlockDevNode {
+            disk: disk.clone(),
+            rdev,
+        }),
+    );
+    disks.push(disk);
+}
+
+/// Mounts the first disk as the root file system if it holds ext2.
+/// Returns false (and leaves things alone) otherwise.
+pub fn try_disk_root() -> bool {
+    let Some(disk) = DISKS.lock().first().cloned() else {
+        return false;
+    };
+    match ext2fs::mount(bcache::CachedDisk::new(disk)) {
+        Ok(root) => {
+            vfs::set_root(root, "ext2", "/dev/vda");
+            mount_standard();
+            true
+        }
+        Err(e) => {
+            println!("fs: /dev/vda is not a usable ext2 file system ({e:?})");
+            false
         }
     }
 }
@@ -66,6 +106,12 @@ pub fn mount_standard() {
     let devfs = TmpFs::new_root();
     for (name, kind, rdev, mode) in dev::NODES {
         devfs.create(name, kind | mode, *rdev, 0, 0).unwrap();
+    }
+    for (i, _) in DISKS.lock().iter().enumerate() {
+        let name = alloc::format!("vd{}", (b'a' + i as u8) as char);
+        devfs
+            .create(&name, S_IFBLK | 0o660, dev::mkdev(254, i as u32), 0, 0)
+            .unwrap();
     }
     let _ = vfs::mount("/dev", devfs.clone(), "devtmpfs", "devtmpfs");
     let _ = vfs::mount("/tmp", TmpFs::new_root(), "tmpfs", "tmpfs");
@@ -191,6 +237,19 @@ pub fn mount_fs(source: &str, target: &str, fstype: &str, _flags: u32) -> KResul
     let root: Arc<dyn Inode> = match fstype {
         "tmpfs" => TmpFs::new_root(),
         "proc" => procfs::new_root(),
+        "ext2" => {
+            let dev = vfs::lookup(source)?;
+            let st = dev.stat();
+            if st.mode & S_IFMT != S_IFBLK {
+                return Err(Errno::ENOTDIR);
+            }
+            let node = dev::open_device(st.rdev)?;
+            let bd = node
+                .as_any()
+                .downcast_ref::<ext2fs::BlockDevNode>()
+                .ok_or(Errno::ENODEV)?;
+            ext2fs::mount(bcache::CachedDisk::new(bd.disk.clone()))?
+        }
         _ => return Err(Errno::ENODEV),
     };
     vfs::mount(

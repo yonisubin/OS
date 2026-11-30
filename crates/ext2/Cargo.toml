@@ -1,0 +1,6 @@
+[package]
+name = "ext2"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "ext2 file system (revision 1) shared by the Rux32 kernel and mkfs-rux"

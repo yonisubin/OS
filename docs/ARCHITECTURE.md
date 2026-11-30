@@ -81,6 +81,16 @@ This document tracks the kernel's actual design. It grows with each milestone; [
   - About 45 utilities ship in `/bin`.
 - **Tests.** `tests/scenarios/*.txt` scripts drive the shell over the serial port (`cargo xtask scenarios`).
 
+## M7: storage
+
+- **virtio-mmio** (`kernel/src/drivers/virtio/`): modern (version 2) transport, split virtqueues and an interrupt-driven block driver. QEMU is started with `-global virtio-mmio.force-legacy=false`.
+- **Block cache** (`kernel/src/fs/bcache.rs`): 4 KiB lines with LRU replacement. It is write-through, so data is on disk as soon as `write` returns.
+- **ext2** (`crates/ext2`): one implementation shared by the kernel and the host tools.
+  - Revision 1 with 1/2/4 KiB blocks, indirect blocks up to triple, the filetype feature, fast and slow symlinks, device nodes, hard links, rename and truncate.
+  - Host tests check every image with `e2fsck -fn`.
+- **Root file system.** At boot the kernel probes the virtio devices. If `/dev/vda` holds ext2 it becomes the root; otherwise the initramfs is used. Boot argument `root=initrd` forces the initramfs.
+- **`mkfs-rux`** (`tools/mkfs-rux`) builds images (`cargo xtask image`, or `mkfs-rux new img 64 dir/`) and reads them on the host (`mkfs-rux ls|cat`). `cargo xtask test` uses it to check that a file written inside Rux32 is readable on the host.
+
 ## Source map
 
 | Path | Purpose |

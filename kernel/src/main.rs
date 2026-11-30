@@ -137,6 +137,24 @@ pub extern "C" fn kmain(hart_id: usize, dtb: usize) -> ! {
             console::enable_rx_interrupt();
         }
     }
+    // virtio devices (only block devices are used for now).
+    for node in fdt.all_compatible("virtio,mmio") {
+        let Some((base, size)) = node.reg().next() else {
+            continue;
+        };
+        let va = mm::paging::map_mmio(base as usize, size as usize);
+        // SAFETY: the DTB describes a virtio-mmio device there, now mapped.
+        if let Some(disk) = unsafe { drivers::virtio::blk::VirtioBlk::probe(va) } {
+            println!(
+                "disk   : virtio-blk at {base:#x}, {} MiB",
+                (disk.capacity * 512) >> 20
+            );
+            if let Some(irq) = node.interrupt() {
+                drivers::plic::enable(irq, drivers::virtio::blk::interrupt);
+            }
+            fs::add_disk(disk);
+        }
+    }
     if let Some((base, size)) = fdt
         .find_compatible("google,goldfish-rtc")
         .and_then(|n| n.reg().next())
@@ -175,7 +193,13 @@ fn kinit() {
 /// Mounts the root file system and runs init as pid 1.
 #[cfg(not(feature = "ktest"))]
 fn start_userspace() -> ! {
-    fs::init_ramfs_root();
+    let ram_only = bootargs().split_whitespace().any(|a| a == "root=initrd");
+    if ram_only || !fs::try_disk_root() {
+        fs::init_ramfs_root();
+        println!("root   : initramfs");
+    } else {
+        println!("root   : /dev/vda (ext2)");
+    }
     println!("{BOOT_OK_MARKER}");
 
     // Standard streams on the console (no controlling terminal for init).

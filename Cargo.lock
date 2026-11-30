@@ -23,6 +23,10 @@ name = "elf"
 version = "0.1.0"
 
 [[package]]
+name = "ext2"
+version = "0.1.0"
+
+[[package]]
 name = "fdt"
 version = "0.1.0"
 
@@ -33,7 +37,15 @@ dependencies = [
  "abi",
  "buddy",
  "elf",
+ "ext2",
  "fdt",
+]
+
+[[package]]
+name = "mkfs-rux"
+version = "0.1.0"
+dependencies = [
+ "ext2",
 ]
 
 [[package]]
@@ -46,3 +58,6 @@ dependencies = [
 [[package]]
 name = "xtask"
 version = "0.1.0"
+dependencies = [
+ "mkfs-rux",
+]

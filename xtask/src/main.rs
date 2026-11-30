@@ -22,7 +22,9 @@ Usage: cargo xtask <command> [options]
 
 Commands:
   build       Build user programs, the initrd and the kernel  [--release]
-  run         Build and boot in QEMU                          [--release] [--gdb]
+  run         Build and boot in QEMU from target/rux32/disk.img (created
+              when missing or out of date)    [--release] [--gdb] [--fresh] [--ram]
+  image       (Re)create target/rux32/disk.img
   test        Host tests, in-kernel tests, boot self-tests and
               shell scenarios                                  [--release]
   scenarios   Run only the shell scenarios (RUX32_SCENARIO=name to filter)
@@ -34,7 +36,12 @@ Inside QEMU, press Ctrl-A then X to quit.";
 pub struct Opts {
     pub release: bool,
     pub gdb: bool,
+    pub fresh: bool,
+    pub ram: bool,
 }
+
+/// Size of the generated disk image.
+const DISK_MB: u64 = 64;
 
 fn main() {
     let mut args = env::args().skip(1);
@@ -42,12 +49,16 @@ fn main() {
     let mut opts = Opts {
         release: false,
         gdb: false,
+        fresh: false,
+        ram: false,
     };
     let mut free = Vec::new();
     for a in args {
         match a.as_str() {
             "--release" => opts.release = true,
             "--gdb" => opts.gdb = true,
+            "--fresh" => opts.fresh = true,
+            "--ram" => opts.ram = true,
             other if other.starts_with("--") => {
                 fail(&format!("unknown option `{other}`\n\n{USAGE}"))
             }
@@ -60,10 +71,18 @@ fn main() {
             println!("kernel: {}", k.display());
         }
         "run" => run(&opts),
+        "image" => {
+            let (_, files) = build_all_files(&opts);
+            let img = out_dir().join("disk.img");
+            make_image(&img, &files);
+            println!("disk image: {}", img.display());
+        }
         "test" => test(&opts),
         "scenarios" => {
-            let kernel = build_all(&opts, &[], "kernel");
-            scenario::run_all(&kernel, &root().join("tests/scenarios"));
+            let (kernel, files) = build_all_files(&opts);
+            let img = out_dir().join("test-disk.img");
+            make_image(&img, &files);
+            scenario::run_all_with(&kernel, Some(&img), &root().join("tests/scenarios"));
         }
         "addr2line" => addr2line(&opts, &free),
         "help" | "-h" | "--help" => println!("{USAGE}"),
@@ -247,6 +266,29 @@ fn build_kernel_with(opts: &Opts, features: &[&str], name: &str, initrd: Option<
 
 /// Builds user programs, the initrd and a kernel embedding it.
 fn build_all(opts: &Opts, features: &[&str], name: &str) -> PathBuf {
+    build_all_with(opts, features, name).0
+}
+
+fn build_all_files(opts: &Opts) -> (PathBuf, Vec<(String, u16, Vec<u8>)>) {
+    build_all_with(opts, &[], "kernel")
+}
+
+/// Writes an ext2 disk image containing the root file system.
+fn make_image(path: &Path, files: &[(String, u16, Vec<u8>)]) {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as u32)
+        .unwrap_or(0);
+    let img =
+        mkfs_rux::build_image(DISK_MB, files, now).unwrap_or_else(|e| fail(&format!("mkfs: {e}")));
+    std::fs::write(path, img).unwrap();
+}
+
+fn build_all_with(
+    opts: &Opts,
+    features: &[&str],
+    name: &str,
+) -> (PathBuf, Vec<(String, u16, Vec<u8>)>) {
     let files = build_rootfs();
     let initrd = out_dir().join("initrd.bin");
     let packed = pack_initrd(&files);
@@ -254,7 +296,10 @@ fn build_all(opts: &Opts, features: &[&str], name: &str) -> PathBuf {
     if std::fs::read(&initrd).ok().as_deref() != Some(&packed[..]) {
         std::fs::write(&initrd, &packed).unwrap();
     }
-    build_kernel_with(opts, features, name, Some(&initrd))
+    (
+        build_kernel_with(opts, features, name, Some(&initrd)),
+        files,
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -296,7 +341,8 @@ pub fn qemu(m: &Machine) -> Command {
         c.args(["-append", m.append]);
     }
     if let Some(d) = m.disk {
-        c.arg("-drive")
+        c.args(["-global", "virtio-mmio.force-legacy=false"])
+            .arg("-drive")
             .arg(format!("file={},format=raw,id=hd0,if=none", d.display()))
             .args(["-device", "virtio-blk-device,drive=hd0"]);
     }
@@ -304,10 +350,22 @@ pub fn qemu(m: &Machine) -> Command {
 }
 
 fn run(opts: &Opts) {
-    let kernel = build_all(opts, &[], "kernel");
+    let (kernel, files) = build_all_files(opts);
+    let img = out_dir().join("disk.img");
+    let stale = match (
+        std::fs::metadata(&img),
+        std::fs::metadata(out_dir().join("initrd.bin")),
+    ) {
+        (Ok(d), Ok(i)) => d.modified().ok() < i.modified().ok(),
+        _ => true,
+    };
+    if !opts.ram && (opts.fresh || stale) {
+        println!("creating {} ({DISK_MB} MiB ext2)", img.display());
+        make_image(&img, &files);
+    }
     let mut c = qemu(&Machine {
         kernel: &kernel,
-        disk: None,
+        disk: (!opts.ram).then_some(img.as_path()),
         append: "",
     });
     if opts.gdb {
@@ -343,13 +401,22 @@ fn test(opts: &Opts) {
     expect_output("ktest", &kernel, "", KTEST_MARKER);
 
     println!("==> boot self-tests (init.test=1)");
-    let kernel = build_all(opts, &[], "kernel");
+    let (kernel, files) = build_all_files(opts);
     expect_output("boot self-tests", &kernel, "init.test=1", INIT_TEST_MARKER);
 
     let scen_dir = root().join("tests/scenarios");
     if scen_dir.exists() {
-        println!("==> shell scenarios");
-        scenario::run_all(&kernel, &scen_dir);
+        println!("==> shell scenarios (root on ext2 disk)");
+        let img = out_dir().join("test-disk.img");
+        make_image(&img, &files);
+        scenario::run_all_with(&kernel, Some(&img), &scen_dir);
+        // The disk written by Rux32 must still be readable on the host.
+        let marker = mkfs_rux::cat(std::fs::read(&img).unwrap(), "/root/persist.txt")
+            .unwrap_or_else(|e| fail(&format!("reading the test disk on the host: {e}")));
+        if marker != b"persistent data\n" {
+            fail("test disk: /root/persist.txt has unexpected contents");
+        }
+        println!("host check: /root/persist.txt readable from the image");
     }
     println!("\n==> all tests passed");
 }

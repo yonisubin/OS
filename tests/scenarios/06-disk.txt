@@ -1,0 +1,24 @@
+# The root file system is ext2 on the virtio disk; data survives reboot.
+> mount
+< /dev/vda / ext2
+> echo persistent data > /root/persist.txt
+> mkdir -p /root/dir/sub && echo nested > /root/dir/sub/f && ls /root/dir/sub
+< f
+> ls -l /root/persist.txt
+< persist.txt
+> dd_unused=1; seq 1 20000 > /root/big.txt; wc -l /root/big.txt
+< 20000 /root/big.txt
+> tail -n 1 /root/big.txt
+< 20000
+> rm /root/big.txt; sync
+> reboot
+< rux32: restarting
+< root   : /dev/vda (ext2)
+= prompt
+> cat /root/persist.txt
+< persistent data
+> cat /root/dir/sub/f
+< nested
+> ls /root
+!< big.txt
+= prompt
