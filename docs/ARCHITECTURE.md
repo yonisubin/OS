@@ -53,6 +53,34 @@ This document tracks the kernel's actual design. It grows with each milestone; [
 - **pid 1.** The `kinit` kernel thread opens `/dev/console` three times (fds 0–2) and execs `/sbin/init`. Boot arguments of the form `init.X` become init's arguments.
 - **User runtime** (`user/ulib`): `_start`, system-call wrappers, a K&R-style `brk` allocator, `print!`, files, processes and signals.
 
+## M6/M8/M9: files, terminal, signals, userland
+
+- **VFS** (`kernel/src/fs/vfs.rs`):
+  - The `Inode` trait covers files, directories, symlinks, devices and pipes.
+  - A mount table is keyed by canonical path.
+  - Path walking keeps a stack of resolved directories, so `..` works across mounts and symlinks. Symlinks are followed up to 8 deep.
+  - Permissions are checked against the effective uid/gid.
+- **File systems:**
+  - `tmpfs` serves as the root and is also mounted at /dev and /tmp.
+  - `procfs` (/proc) has the per-pid `stat`, `status` and `cwd_path` files, plus `meminfo`, `mounts`, `uptime`, `cmdline`, `version` and `self`.
+  - Device nodes resolve through `fs/dev.rs`: null, zero, random, tty and console, plus block devices registered at run time.
+  - Pipes are 64 KiB ring buffers with blocking, non-blocking and EPIPE/SIGPIPE semantics.
+- **TTY** (`kernel/src/tty.rs`):
+  - UART receive interrupts arrive through the PLIC.
+  - The line discipline handles canonical and raw modes, echo, erase/kill/werase, and EOF.
+  - ISIG turns ^C, ^\ and ^Z into signals for the foreground process group.
+  - Supported ioctls: TCGETS, TCSETS, TIOCGPGRP, TIOCSPGRP, TIOCGWINSZ, TIOCSWINSZ and TIOCSCTTY. Background reads get SIGTTIN.
+- **Signals** (`kernel/src/proc/signal.rs`):
+  - Signals can be pending and masked.
+  - Default actions are terminate, ignore, stop or continue.
+  - User handlers run on a signal frame and return through the program's `SA_RESTORER` stub and `rt_sigreturn`.
+  - Process groups, sessions and stop/continue reporting through `wait4(WUNTRACED|WCONTINUED)` are supported.
+- **Userland** (`user/apps`):
+  - `init` starts a login shell in a new session and restarts it when it exits.
+  - `sh` supports pipelines, redirections, `&&`/`||`, `if`/`while`/`until`/`for`, groups and subshells, variables, `$(...)`, `$((...))`, globbing, scripts and job control.
+  - About 45 utilities ship in `/bin`.
+- **Tests.** `tests/scenarios/*.txt` scripts drive the shell over the serial port (`cargo xtask scenarios`).
+
 ## Source map
 
 | Path | Purpose |

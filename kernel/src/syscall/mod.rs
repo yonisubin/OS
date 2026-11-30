@@ -137,7 +137,7 @@ pub fn with_mm<R>(f: impl FnOnce(&mut AddressSpace) -> KResult<R>) -> KResult<R>
 }
 
 pub fn copy_in(va: usize, len: usize) -> KResult<Vec<u8>> {
-    let mut buf = alloc::vec![0u8; len];
+    let mut buf = crate::error::try_zeroed(len)?;
     with_mm(|mm| mm.copy_in(va, &mut buf))?;
     Ok(buf)
 }

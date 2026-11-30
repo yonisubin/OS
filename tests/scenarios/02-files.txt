@@ -1,0 +1,42 @@
+# Files and directories on tmpfs.
+> cd /tmp
+> mkdir -p a/b/c
+> ls -F a
+< b/
+> echo first > a/f.txt
+> echo second >> a/f.txt
+> cat a/f.txt
+< first
+< second
+> wc -l a/f.txt
+< 2 a/f.txt
+> cp a/f.txt a/b/g.txt
+> cat a/b/g.txt
+< second
+> mv a/b/g.txt a/h.txt
+> ls a
+< h.txt
+> ln -s /tmp/a/h.txt link
+> cat link
+< first
+> ls -l link
+< -> /tmp/a/h.txt
+> rm a/f.txt
+> cat a/f.txt
+< No such file or directory
+> rmdir a
+< Directory not empty
+> rm -r a link
+> ls /tmp
+!< h.txt
+= prompt
+> stat /etc/passwd
+< regular file
+> chmod 600 /tmp/x 2>/dev/null; touch /tmp/x; chmod 600 /tmp/x; ls -l /tmp/x
+< -rw-------
+> head -n 1 /etc/passwd
+< root:x:0:0
+> tail -n 1 /etc/passwd
+< user:x:1000
+> find /etc -name 'pass*'
+< /etc/passwd

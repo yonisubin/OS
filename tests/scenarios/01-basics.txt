@@ -1,0 +1,34 @@
+# Basic commands and the environment.
+> echo hello   world
+< hello world
+> pwd
+< /root
+> cd /tmp
+> pwd
+< /tmp
+> cd
+> pwd
+< /root
+> uname -a
+< Rux32
+< riscv32
+> echo $HOME:$PATH
+< /root:/bin:/sbin
+> nosuchcommand
+< command not found
+> echo status=$?
+< status=127
+> true && echo and-ok
+< and-ok
+> false || echo or-ok
+< or-ok
+> false && echo not-printed; echo after
+< after
+!< not-printed
+= prompt
+> id
+< uid=0(root)
+> whoami
+< root
+> cat /etc/hostname
+< rux32

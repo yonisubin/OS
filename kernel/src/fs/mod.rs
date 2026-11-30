@@ -5,6 +5,7 @@ pub mod vfs;
 pub mod dev;
 pub mod file;
 pub mod pipe;
+pub mod procfs;
 pub mod tmpfs;
 
 pub use file::{FdTable, File};
@@ -68,6 +69,7 @@ pub fn mount_standard() {
     }
     let _ = vfs::mount("/dev", devfs.clone(), "devtmpfs", "devtmpfs");
     let _ = vfs::mount("/tmp", TmpFs::new_root(), "tmpfs", "tmpfs");
+    let _ = vfs::mount("/proc", procfs::new_root(), "proc", "proc");
     let _ = devfs;
 }
 
@@ -156,7 +158,7 @@ pub fn read_file(path: &str) -> KResult<Vec<u8>> {
 
 fn read_inode(inode: &Arc<dyn Inode>) -> KResult<Vec<u8>> {
     let size = inode.stat().size as usize;
-    let mut buf = alloc::vec![0u8; size];
+    let mut buf = crate::error::try_zeroed(size)?;
     let mut done = 0;
     while done < size {
         let n = inode.read_at(done as u64, &mut buf[done..], 0)?;
@@ -188,6 +190,7 @@ pub fn read_exec(path: &str) -> KResult<Vec<u8>> {
 pub fn mount_fs(source: &str, target: &str, fstype: &str, _flags: u32) -> KResult<()> {
     let root: Arc<dyn Inode> = match fstype {
         "tmpfs" => TmpFs::new_root(),
+        "proc" => procfs::new_root(),
         _ => return Err(Errno::ENODEV),
     };
     vfs::mount(

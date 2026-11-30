@@ -2,7 +2,7 @@
 //!
 //! File format (`tests/scenarios/*.txt`):
 //!   `# ...`        comment
-//!   `> command`    type a command line (followed by Enter)
+//!   `> command`    wait for the prompt, then type a command line
 //!   `< text`       wait until `text` appears in the output since the last command
 //!   `!< text`      fail if `text` appeared since the last command (checked at
 //!                  the next prompt)
@@ -18,7 +18,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 const PROMPT: &str = "$ ";
-const STEP_TIMEOUT: Duration = Duration::from_secs(60);
+const STEP_TIMEOUT: Duration = Duration::from_secs(20);
 
 struct Console {
     out: Arc<Mutex<Vec<u8>>>,
@@ -73,6 +73,25 @@ impl Console {
         self.stdin.flush().unwrap();
     }
 
+    /// Moves the mark past the terminal's echo of the line just typed, so
+    /// expectations only match the command's own output.
+    fn skip_echo(&mut self, ctx: &str) {
+        let start = Instant::now();
+        while start.elapsed() < STEP_TIMEOUT {
+            let all = self.out.lock().unwrap();
+            if let Some(i) = all[self.mark.min(all.len())..]
+                .iter()
+                .position(|&b| b == b'\n')
+            {
+                self.mark += i + 1;
+                return;
+            }
+            drop(all);
+            thread::sleep(Duration::from_millis(10));
+        }
+        self.dump_and_fail(&format!("{ctx}: command was not echoed"));
+    }
+
     fn dump_and_fail(&self, msg: &str) -> ! {
         let log = root().join("target").join("serial.log");
         let _ = std::fs::write(&log, self.text());
@@ -104,6 +123,10 @@ pub fn run_all_with(kernel: &Path, disk: Option<&Path>, dir: &Path) {
         .filter(|p| p.extension().is_some_and(|e| e == "txt"))
         .collect();
     files.sort();
+    // RUX32_SCENARIO=name runs only matching files.
+    if let Ok(only) = std::env::var("RUX32_SCENARIO") {
+        files.retain(|f| f.to_string_lossy().contains(&only));
+    }
 
     let mut child = qemu(&Machine {
         kernel,
@@ -147,12 +170,15 @@ pub fn run_all_with(kernel: &Path, disk: Option<&Path>, dir: &Path) {
                 continue;
             }
             if let Some(cmd) = line.strip_prefix("> ") {
+                // No type-ahead: the previous command must have finished.
+                con.wait_prompt(&ctx);
                 for f in forbidden.drain(..) {
                     if con.since_mark().contains(&f) {
                         con.dump_and_fail(&format!("{ctx}: unexpected output {f:?}"));
                     }
                 }
                 con.send(format!("{cmd}\n").as_bytes());
+                con.skip_echo(&ctx);
                 steps += 1;
             } else if let Some(text) = line.strip_prefix("< ") {
                 con.wait_for(text, &ctx);

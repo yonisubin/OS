@@ -1,0 +1,31 @@
+# Variables, control flow, substitution, arithmetic, globbing, scripts.
+> X=42; echo "x is $X"
+< x is 42
+> echo '$X stays literal'
+< $X stays literal
+> for i in a b c; do echo item-$i; done
+< item-a
+< item-b
+< item-c
+> i=0; while [ $i -lt 3 ]; do i=$((i+1)); done; echo i=$i
+< i=3
+> if [ -d /etc ]; then echo dir-yes; else echo dir-no; fi
+< dir-yes
+> if test -f /nope; then echo yes; elif true; then echo elif-branch; fi
+< elif-branch
+> echo "count: $(ls /etc | wc -l)"
+< count:
+> echo $((6 * 7))
+< 42
+> cd /tmp; touch g1.c g2.c g3.h; echo g*.c
+< g1.c g2.c
+> rm g*; cd
+> echo 'echo script args: $1 $2' > /tmp/s.sh; sh /tmp/s.sh foo bar
+< script args: foo bar
+> sh -c 'exit 7'; echo code=$?
+< code=7
+> { echo grouped; echo lines; } | wc -l
+< 2
+> (cd /tmp; pwd); pwd
+< /tmp
+< /root

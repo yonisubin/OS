@@ -34,7 +34,7 @@ fn user_path(dirfd: i32, ptr: usize) -> KResult<String> {
 pub fn read(fd: i32, buf: usize, len: usize) -> KResult<usize> {
     let f = file(fd)?;
     let len = len.min(IO_CHUNK);
-    let mut kbuf = alloc::vec![0u8; len];
+    let mut kbuf = crate::error::try_zeroed(len)?;
     let n = f.read(&mut kbuf)?;
     copy_out(buf, &kbuf[..n])?;
     Ok(n)

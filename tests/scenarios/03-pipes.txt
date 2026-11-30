@@ -1,0 +1,25 @@
+# Pipelines and redirections.
+> echo hi | cat
+< hi
+> seq 1 100 | wc -l
+< 100
+> ls /bin | grep -c sh
+< 1
+> printf 'c\nb\na\n' | sort | head -n 1
+< a
+> seq 5 | sort -r | tr '\n' ' '
+< 5 4 3 2 1
+> echo out > /tmp/o; cat < /tmp/o
+< out
+> ls /nonexistent 2> /tmp/err; cat /tmp/err
+< No such file or directory
+> ls /nonexistent > /tmp/both 2>&1; cat /tmp/both
+< No such file or directory
+> echo one two three | cut -d ' ' -f 2
+< two
+> yes | head -n 3 | wc -l
+< 3
+> echo abc | tee /tmp/t | tr a-z A-Z
+< ABC
+> cat /tmp/t
+< abc

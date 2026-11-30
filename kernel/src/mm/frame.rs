@@ -101,6 +101,19 @@ pub fn alloc_page() -> Option<usize> {
     alloc(0)
 }
 
+/// Frames kept back from user allocations so the kernel can always make
+/// progress (and kill the offending process) when memory runs out.
+pub const USER_RESERVE_FRAMES: usize = 1024;
+
+/// Allocates a page for user memory, failing early when only the kernel
+/// reserve is left.
+pub fn alloc_user_page() -> Option<usize> {
+    if free_frames() < USER_RESERVE_FRAMES {
+        return None;
+    }
+    alloc(0)
+}
+
 /// Drops one reference to a single page; frees it when the count reaches
 /// zero. Returns whether the page was freed.
 pub fn free_page(pa: usize) -> bool {

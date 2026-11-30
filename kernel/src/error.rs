@@ -7,6 +7,14 @@ pub struct Errno(pub i32);
 
 pub type KResult<T> = Result<T, Errno>;
 
+/// A zero-filled buffer, or ENOMEM instead of a panic when memory is short.
+pub fn try_zeroed(len: usize) -> KResult<alloc::vec::Vec<u8>> {
+    let mut v = alloc::vec::Vec::new();
+    v.try_reserve_exact(len).map_err(|_| Errno::ENOMEM)?;
+    v.resize(len, 0);
+    Ok(v)
+}
+
 macro_rules! errnos {
     ($($name:ident),* $(,)?) => {
         impl Errno {

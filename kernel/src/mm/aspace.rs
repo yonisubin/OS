@@ -201,7 +201,7 @@ impl AddressSpace {
         let page = page_round_down(va);
         let slot = self.pt.pte_slot(page, true).ok_or(Errno::ENOMEM)?;
         if *slot & PTE_V == 0 {
-            let pa = frame::alloc_page().ok_or(Errno::ENOMEM)?;
+            let pa = frame::alloc_user_page().ok_or(Errno::ENOMEM)?;
             *slot = ((pa >> 12) << 10) | perm | PTE_U | PTE_V | PTE_A | PTE_D;
             return Ok(pa + (va - page));
         }
@@ -210,7 +210,7 @@ impl AddressSpace {
             let new_pa = if frame::refcount(pa) == 1 {
                 pa
             } else {
-                let n = frame::alloc_page().ok_or(Errno::ENOMEM)?;
+                let n = frame::alloc_user_page().ok_or(Errno::ENOMEM)?;
                 // SAFETY: both frames are reachable through the direct map.
                 unsafe {
                     core::ptr::copy_nonoverlapping(

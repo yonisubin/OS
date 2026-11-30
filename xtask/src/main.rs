@@ -25,6 +25,7 @@ Commands:
   run         Build and boot in QEMU                          [--release] [--gdb]
   test        Host tests, in-kernel tests, boot self-tests and
               shell scenarios                                  [--release]
+  scenarios   Run only the shell scenarios (RUX32_SCENARIO=name to filter)
   addr2line <addr>...  Map kernel addresses to function names
   help        Show this message
 
@@ -60,6 +61,10 @@ fn main() {
         }
         "run" => run(&opts),
         "test" => test(&opts),
+        "scenarios" => {
+            let kernel = build_all(&opts, &[], "kernel");
+            scenario::run_all(&kernel, &root().join("tests/scenarios"));
+        }
         "addr2line" => addr2line(&opts, &free),
         "help" | "-h" | "--help" => println!("{USAGE}"),
         other => fail(&format!("unknown command `{other}`\n\n{USAGE}")),
@@ -149,6 +154,9 @@ fn build_rootfs() -> Vec<(String, u16, Vec<u8>)> {
         );
         let data = std::fs::read(&dst).unwrap();
         let dir = if name == "init" { "sbin" } else { "bin" };
+        if name == "test" {
+            files.push((String::from("bin/["), 0o100755u16, data.clone()));
+        }
         files.push((format!("{dir}/{name}"), 0o100755u16, data));
     }
     let extra = root().join("user/rootfs");

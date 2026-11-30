@@ -1,0 +1,4 @@
+# Login shell start-up file.
+export PATH=/bin:/sbin
+export HOME=/root
+export TERM=vt100

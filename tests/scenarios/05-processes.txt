@@ -1,0 +1,34 @@
+# Processes, /proc, signals and job control.
+> ps
+< sh
+< init
+> cat /proc/meminfo
+< MemTotal
+> cat /proc/mounts
+< /proc proc
+> sleep 30
+^C
+= prompt
+> echo after-interrupt
+< after-interrupt
+> sleep 30 &
+< [1]
+> jobs
+< Running
+> kill %1
+> sleep 1; jobs
+!< Running
+= prompt
+> cat
+^Z
+< Stopped
+> jobs
+< Stopped
+> fg
+< cat
+^D
+= prompt
+> echo job-done
+< job-done
+> sh -c 'kill -9 $$'; echo killed=$?
+< killed=137

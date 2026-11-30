@@ -1,0 +1,10 @@
+
+  ____             _________
+ |  _ \ _   ___  _|___ /___ \
+ | |_) | | | \ \/ / |_ \ __) |
+ |  _ <| |_| |>  < ___) / __/
+ |_| \_\\__,_/_/\_\____/_____|
+
+ Welcome to Rux32, a UNIX-like OS for 32-bit RISC-V written in Rust.
+ Type 'help' for shell syntax and 'ls /bin' for programs.
+
