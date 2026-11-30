@@ -22,6 +22,7 @@ pub fn fork() -> KResult<Pid> {
         *child.mm.lock() = Some(mm);
     }
     *child.files.lock() = parent.files.lock().clone();
+    *child.cmdline.lock() = parent.cmdline.lock().clone();
     *child.fs.lock() = parent.fs.lock().clone();
     *child.signals.lock() = parent.signals.lock().fork_copy();
     {
@@ -35,6 +36,8 @@ pub fn fork() -> KResult<Pid> {
         c.euid = p.euid;
         c.egid = p.egid;
         c.umask = p.umask;
+        c.groups = p.groups.clone();
+        c.nice = p.nice;
     }
     // SAFETY: both trap frames live at the top of their kernel stacks.
     unsafe {

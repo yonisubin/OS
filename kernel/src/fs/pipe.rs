@@ -58,6 +58,19 @@ impl Inode for ReadEnd {
         stat(&self.0)
     }
 
+    fn poll(&self) -> u16 {
+        use abi::poll::*;
+        let b = self.0.buf.lock();
+        let mut r = 0;
+        if !b.data.is_empty() {
+            r |= POLLIN;
+        }
+        if b.writers == 0 {
+            r |= POLLIN | POLLHUP;
+        }
+        r
+    }
+
     fn read_at(&self, _: u64, buf: &mut [u8], flags: u32) -> KResult<usize> {
         if buf.is_empty() {
             return Ok(0);
@@ -91,6 +104,7 @@ impl Inode for ReadEnd {
             return Err(Errno::EINTR);
         }
         s.writable.wake_all();
+        super::poll::notify();
         result
     }
 
@@ -100,6 +114,18 @@ impl Inode for ReadEnd {
 impl Inode for WriteEnd {
     fn stat(&self) -> abi::Stat {
         stat(&self.0)
+    }
+
+    fn poll(&self) -> u16 {
+        use abi::poll::*;
+        let b = self.0.buf.lock();
+        if b.readers == 0 {
+            POLLOUT | POLLERR
+        } else if b.data.len() < CAPACITY {
+            POLLOUT
+        } else {
+            0
+        }
     }
 
     fn write_at(&self, _: u64, buf: &[u8], flags: u32) -> KResult<usize> {
@@ -130,6 +156,7 @@ impl Inode for WriteEnd {
                 crate::proc::signal::has_pending,
             );
             s.readable.wake_all();
+            super::poll::notify();
             if !ok {
                 return if written > 0 {
                     Ok(written)
@@ -155,6 +182,7 @@ impl Drop for ReadEnd {
     fn drop(&mut self) {
         self.0.buf.lock().readers -= 1;
         self.0.writable.wake_all();
+        super::poll::notify();
     }
 }
 
@@ -162,5 +190,6 @@ impl Drop for WriteEnd {
     fn drop(&mut self) {
         self.0.buf.lock().writers -= 1;
         self.0.readable.wake_all();
+        super::poll::notify();
     }
 }

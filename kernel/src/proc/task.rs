@@ -69,6 +69,10 @@ pub struct Inner {
     pub euid: u32,
     pub egid: u32,
     pub umask: u32,
+    /// Supplementary group ids.
+    pub groups: Vec<u32>,
+    /// Scheduling niceness (-20..19).
+    pub nice: i32,
     /// Ticks spent running in user / kernel mode.
     pub utime: u32,
     pub stime: u32,
@@ -83,6 +87,10 @@ pub struct Inner {
 pub struct Task {
     pub pid: Pid,
     pub name: SpinLock<String>,
+    /// Arguments of the running program, NUL-separated (/proc/PID/cmdline).
+    pub cmdline: SpinLock<String>,
+    /// Tick at which the task was created.
+    pub start_tick: u32,
     pub inner: SpinLock<Inner>,
     /// Woken when a child of this task changes state (exits, stops).
     pub child_wait: WaitQueue,
@@ -122,6 +130,8 @@ impl Task {
         let task = Arc::new(Task {
             pid,
             name: SpinLock::new(String::from(name)),
+            cmdline: SpinLock::new(String::new()),
+            start_tick: crate::timer::ticks() as u32,
             inner: SpinLock::new(Inner {
                 state: State::Runnable,
                 exit_status: 0,
@@ -135,6 +145,8 @@ impl Task {
                 euid: 0,
                 egid: 0,
                 umask: 0o022,
+                groups: Vec::new(),
+                nice: 0,
                 utime: 0,
                 stime: 0,
                 cutime: 0,
@@ -179,6 +191,11 @@ impl Task {
     pub fn ppid(&self) -> Pid {
         self.parent().map_or(0, |p| p.pid)
     }
+}
+
+/// Number of tasks created since boot.
+pub fn created() -> u32 {
+    NEXT_PID.load(Ordering::Relaxed) - 1
 }
 
 /// Looks up a live task.

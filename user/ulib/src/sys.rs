@@ -382,3 +382,102 @@ pub fn rt_sigprocmask(how: u32, set: Option<u32>) -> SysResult<u32> {
     sc!(nr::RT_SIGPROCMASK, how, sp, &mut old as *mut u32, 4)?;
     Ok(old)
 }
+
+/// Waits for events on `fds`; `timeout_ms < 0` waits forever.
+pub fn poll(fds: &mut [abi::poll::PollFd], timeout_ms: i32) -> SysResult<usize> {
+    let ts;
+    let tp = if timeout_ms < 0 {
+        0
+    } else {
+        ts = abi::Timespec {
+            sec: (timeout_ms / 1000) as i64,
+            nsec: (timeout_ms % 1000) as i64 * 1_000_000,
+        };
+        &ts as *const abi::Timespec as usize
+    };
+    sc!(nr::PPOLL, fds.as_mut_ptr(), fds.len(), tp, 0, 0)
+}
+
+pub fn getrandom(buf: &mut [u8]) -> SysResult<usize> {
+    sc!(nr::GETRANDOM, buf.as_mut_ptr(), buf.len(), 0)
+}
+
+/// Sets the modification time (`None` = now). `path` must be NUL-terminated.
+pub fn utimensat(dirfd: i32, path: &[u8], mtime: Option<i64>) -> SysResult<()> {
+    match mtime {
+        None => sc!(nr::UTIMENSAT, dirfd, path.as_ptr(), 0, 0).map(|_| ()),
+        Some(t) => {
+            let ts = [
+                abi::Timespec {
+                    sec: 0,
+                    nsec: abi::utime::UTIME_OMIT,
+                },
+                abi::Timespec { sec: t, nsec: 0 },
+            ];
+            sc!(nr::UTIMENSAT, dirfd, path.as_ptr(), ts.as_ptr(), 0).map(|_| ())
+        }
+    }
+}
+
+pub fn fchdir(fd: i32) -> SysResult<()> {
+    sc!(nr::FCHDIR, fd).map(|_| ())
+}
+
+pub fn getrusage(who: i32) -> SysResult<abi::Rusage> {
+    let mut r = abi::Rusage::default();
+    sc!(nr::GETRUSAGE, who, &mut r as *mut abi::Rusage)?;
+    Ok(r)
+}
+
+pub fn getrlimit(res: u32) -> SysResult<abi::rlimit::Rlimit64> {
+    let mut r = abi::rlimit::Rlimit64::default();
+    sc!(
+        nr::PRLIMIT64,
+        0,
+        res,
+        0,
+        &mut r as *mut abi::rlimit::Rlimit64
+    )?;
+    Ok(r)
+}
+
+pub fn getgroups() -> SysResult<alloc::vec::Vec<u32>> {
+    let mut v = alloc::vec![0u32; 64];
+    let n = sc!(nr::GETGROUPS, v.len(), v.as_mut_ptr())?;
+    v.truncate(n);
+    Ok(v)
+}
+
+pub fn setgroups(groups: &[u32]) -> SysResult<()> {
+    sc!(nr::SETGROUPS, groups.len(), groups.as_ptr()).map(|_| ())
+}
+
+/// Returns the nice value (-20..19) of the target.
+pub fn getpriority(which: u32, who: u32) -> SysResult<i32> {
+    sc!(nr::GETPRIORITY, which, who).map(|v| 20 - v as i32)
+}
+
+pub fn setpriority(which: u32, who: u32, nice: i32) -> SysResult<()> {
+    sc!(nr::SETPRIORITY, which, who, nice).map(|_| ())
+}
+
+pub fn sethostname(name: &str) -> SysResult<()> {
+    sc!(nr::SETHOSTNAME, name.as_ptr(), name.len()).map(|_| ())
+}
+
+/// Kernel log (`dmesg`); `clear` also empties it (root only).
+pub fn syslog_read(clear: bool) -> SysResult<alloc::vec::Vec<u8>> {
+    let mut v = alloc::vec![0u8; 16 * 1024];
+    let kind = if clear {
+        abi::syslog::READ_CLEAR
+    } else {
+        abi::syslog::READ_ALL
+    };
+    let n = sc!(nr::SYSLOG, kind, v.as_mut_ptr(), v.len())?;
+    v.truncate(n);
+    Ok(v)
+}
+
+pub fn syslog_clear() -> SysResult<()> {
+    sc!(nr::SYSLOG, abi::syslog::CLEAR, 0, 0).map(|_| ())
+}

@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::fs::vfs::{check_access, SetAttr, MAY_EXEC, MAY_READ, MAY_WRITE};
-use crate::fs::{self, pipe, vfs, File};
+use crate::fs::{self, pipe, poll, vfs, File};
 use abi::fcntl::*;
 use abi::mode::*;
 use alloc::sync::Arc;
@@ -497,4 +497,203 @@ pub fn umount(target: usize) -> KResult<usize> {
 pub fn sync() -> KResult<usize> {
     vfs::sync_all();
     Ok(0)
+}
+
+pub fn fchdir(fd: i32) -> KResult<usize> {
+    let f = file(fd)?;
+    if !f.inode.is_dir() {
+        return Err(Errno::ENOTDIR);
+    }
+    check_access(&f.inode.stat(), MAY_EXEC)?;
+    sched::current().fs.lock().cwd = f.path.clone();
+    Ok(0)
+}
+
+/// `utimensat`: only the modification time is stored by Rux32 file systems.
+pub fn utimensat(dirfd: i32, path: usize, times: usize, _flags: u32) -> KResult<usize> {
+    use abi::utime::*;
+    let inode = if path == 0 {
+        file(dirfd)?.inode.clone()
+    } else {
+        vfs::lookup(&user_path(dirfd, path)?)?
+    };
+    let now = (crate::time::realtime_ns() / 1_000_000_000) as i64;
+    let mtime = if times == 0 {
+        Some(now)
+    } else {
+        let ts: [abi::Timespec; 2] = read_user(times)?;
+        match ts[1].nsec {
+            UTIME_OMIT => None,
+            UTIME_NOW => Some(now),
+            _ => Some(ts[1].sec),
+        }
+    };
+    let st = inode.stat();
+    if owner_or_root(&st).is_err() {
+        // Others may only set the time to "now", and need write access.
+        if times != 0 {
+            return Err(Errno::EPERM);
+        }
+        check_access(&st, MAY_WRITE)?;
+    }
+    if mtime.is_some() {
+        inode.set_attr(SetAttr {
+            mtime,
+            ..Default::default()
+        })?;
+    }
+    Ok(0)
+}
+
+fn poll_timeout(ns: Option<u64>) -> Option<u64> {
+    ns.map(|ns| {
+        if ns == 0 {
+            0
+        } else {
+            crate::timer::ns_to_ticks(ns)
+        }
+    })
+}
+
+fn read_timeout(ptr: usize) -> KResult<Option<u64>> {
+    if ptr == 0 {
+        return Ok(None);
+    }
+    let ts: abi::Timespec = read_user(ptr)?;
+    if ts.sec < 0 || !(0..1_000_000_000).contains(&ts.nsec) {
+        return Err(Errno::EINVAL);
+    }
+    Ok(Some(ts.sec as u64 * 1_000_000_000 + ts.nsec as u64))
+}
+
+pub fn ppoll(fds: usize, nfds: usize, tmo: usize) -> KResult<usize> {
+    use abi::poll::PollFd;
+    if nfds > crate::fs::file::MAX_FDS * 4 {
+        return Err(Errno::EINVAL);
+    }
+    let timeout = read_timeout(tmo)?;
+    let raw: Vec<PollFd> = (0..nfds)
+        .map(|i| read_user(fds + i * core::mem::size_of::<PollFd>()))
+        .collect::<KResult<_>>()?;
+    let mut set: Vec<poll::Entry> = {
+        let me = sched::current();
+        let table = me.files.lock();
+        raw.iter()
+            .map(|p| poll::Entry {
+                // Negative descriptors are ignored (never ready).
+                file: if p.fd < 0 { None } else { table.get(p.fd).ok() },
+                events: if p.fd < 0 { 0 } else { p.events },
+                revents: 0,
+            })
+            .collect()
+    };
+    // Entries with fd < 0 must not report POLLNVAL.
+    let ignored: Vec<bool> = raw.iter().map(|p| p.fd < 0).collect();
+    let n = wait_poll(&mut set, &ignored, poll_timeout(timeout))?;
+    for (i, e) in set.iter().enumerate() {
+        let mut p = raw[i];
+        p.revents = if ignored[i] { 0 } else { e.revents };
+        write_user(fds + i * core::mem::size_of::<PollFd>(), &p)?;
+    }
+    Ok(n)
+}
+
+fn wait_poll(set: &mut [poll::Entry], ignored: &[bool], ticks: Option<u64>) -> KResult<usize> {
+    if ignored.iter().all(|&x| !x) {
+        return poll::wait(set, ticks);
+    }
+    // Poll only the real entries.
+    let mut idx = Vec::new();
+    let mut sub: Vec<poll::Entry> = Vec::new();
+    for (i, e) in set.iter_mut().enumerate() {
+        if !ignored[i] {
+            idx.push(i);
+            sub.push(poll::Entry {
+                file: e.file.take(),
+                events: e.events,
+                revents: 0,
+            });
+        }
+    }
+    let n = poll::wait(&mut sub, ticks)?;
+    for (k, e) in sub.into_iter().enumerate() {
+        set[idx[k]].revents = e.revents;
+        set[idx[k]].file = e.file;
+    }
+    Ok(n)
+}
+
+pub fn pselect6(nfds: usize, rfds: usize, wfds: usize, efds: usize, tmo: usize) -> KResult<usize> {
+    use abi::poll::*;
+    if nfds > crate::fs::file::MAX_FDS {
+        return Err(Errno::EINVAL);
+    }
+    let words = nfds.div_ceil(32);
+    let load = |p: usize| -> KResult<Vec<u32>> {
+        if p == 0 {
+            return Ok(alloc::vec![0; words]);
+        }
+        (0..words).map(|i| read_user::<u32>(p + i * 4)).collect()
+    };
+    let (r, w, e) = (load(rfds)?, load(wfds)?, load(efds)?);
+    let timeout = read_timeout(tmo)?;
+    let bit = |v: &[u32], fd: usize| v[fd / 32] & (1 << (fd % 32)) != 0;
+    let mut fdnums = Vec::new();
+    let mut set = Vec::new();
+    {
+        let me = sched::current();
+        let table = me.files.lock();
+        for fd in 0..nfds {
+            let mut ev = 0;
+            if bit(&r, fd) {
+                ev |= POLLIN;
+            }
+            if bit(&w, fd) {
+                ev |= POLLOUT;
+            }
+            if bit(&e, fd) {
+                ev |= POLLPRI;
+            }
+            if ev != 0 {
+                let f = table.get(fd as i32).map_err(|_| Errno::EBADF)?;
+                fdnums.push(fd);
+                set.push(poll::Entry {
+                    file: Some(f),
+                    events: ev,
+                    revents: 0,
+                });
+            }
+        }
+    }
+    poll::wait(&mut set, poll_timeout(timeout))?;
+    let (mut ro, mut wo, mut eo) = (
+        alloc::vec![0u32; words],
+        alloc::vec![0u32; words],
+        alloc::vec![0u32; words],
+    );
+    let mut count = 0;
+    for (k, ent) in set.iter().enumerate() {
+        let fd = fdnums[k];
+        let m = 1 << (fd % 32);
+        if ent.revents & (POLLIN | POLLHUP | POLLERR) != 0 && ent.events & POLLIN != 0 {
+            ro[fd / 32] |= m;
+            count += 1;
+        }
+        if ent.revents & (POLLOUT | POLLERR) != 0 && ent.events & POLLOUT != 0 {
+            wo[fd / 32] |= m;
+            count += 1;
+        }
+        if ent.revents & POLLPRI != 0 {
+            eo[fd / 32] |= m;
+            count += 1;
+        }
+    }
+    for (p, v) in [(rfds, &ro), (wfds, &wo), (efds, &eo)] {
+        if p != 0 {
+            for (i, x) in v.iter().enumerate() {
+                write_user(p + i * 4, x)?;
+            }
+        }
+    }
+    Ok(count)
 }

@@ -133,6 +133,7 @@ pub fn exec(path: &str, argv: &[String], envp: &[String]) -> KResult<()> {
     let task = sched::current();
     let name = path.rsplit('/').next().unwrap_or(path);
     *task.name.lock() = String::from(name);
+    *task.cmdline.lock() = argv.join("\0");
     let old = {
         let mut mm = task.mm.lock();
         let old = mm.replace(aspace);

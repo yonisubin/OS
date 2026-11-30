@@ -18,9 +18,13 @@ pub fn handle(tf: &mut TrapFrame, cause: Cause, stval: usize) {
                 let mut i = t.inner.lock();
                 if user {
                     i.utime += 1;
+                    crate::timer::account(crate::timer::CPU_USER);
                 } else {
                     i.stime += 1;
+                    crate::timer::account(crate::timer::CPU_SYS);
                 }
+            } else {
+                crate::timer::account(crate::timer::CPU_IDLE);
             }
             if sched::on_tick() {
                 crate::proc::yield_now();

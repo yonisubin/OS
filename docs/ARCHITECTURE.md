@@ -156,6 +156,19 @@ The compiler is available in three places:
 
 **Not done yet: M12 bootstrapping.** `rxc` is written in full Rust (closures, iterators, `BTreeMap`, trait objects), not in Rux-Rust, so it cannot compile itself yet. Byte-identical stage 1/stage 2 builds would need the compiler rewritten in the subset, or the subset widened (closures, iterators, traits with dynamic dispatch). Until then the plan's fallback deliverable applies: rxc runs on Rux32 and compiles multi-file Rux-Rust programs there.
 
+## U1: kernel groundwork for interactive programs
+
+- **`poll`/`select`** (`kernel/src/fs/poll.rs`): every inode answers `Inode::poll()` with its readiness. Pipes, terminals and later sockets call `poll::notify()` when their state changes, which wakes all pollers so they re-scan. Pollers with a timeout are also woken on every timer tick. `ppoll` and `pselect6` both use this.
+- **Terminal:** full raw/cbreak mode through `TCSETS` (already in M6) and window size through `TIOCGWINSZ`. `ulib::term` wraps them: `RawMode` (a guard that restores settings when dropped), `size()`, and `read_key()`, which decodes arrow, Home/End, PageUp/PageDown, Delete, Alt and UTF-8 input.
+- **Kernel log:** a 16 KiB ring buffer receives every kernel message, including those hidden by `quiet`. It is readable through `syslog(2)` and `/proc/kmsg`.
+- **Accounting:** per-CPU user/system/idle ticks, and 1/5/15-minute load averages (fixed point, updated every 5 s). They appear in `/proc/stat` and `/proc/loadavg`.
+- **Per-process data:** `/proc/PID/cmdline`, `cwd` and `fd/`, and an extended `stat`. Rux32's `stat` layout is: `pid (comm) state ppid pgid sid utime stime nice start_tick rss_pages uid`.
+- **New system calls:**
+  - `getrandom`, `/dev/full`, `utimensat`, `fchdir`;
+  - `getrusage`, `prlimit64` (descriptor limit enforced, others reported);
+  - supplementary groups (used in permission checks), `get/setpriority` (niceness scales the time slice);
+  - `sethostname`, `syslog`.
+
 ## Source map
 
 | Path | Purpose |

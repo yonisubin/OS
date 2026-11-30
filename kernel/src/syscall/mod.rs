@@ -80,6 +80,10 @@ fn call(n: usize, a: [usize; 6], tf: &mut TrapFrame) -> KResult<Ret> {
         nr::MOUNT => v(fs::mount(a[0], a[1], a[2], a[3] as u32)),
         nr::UMOUNT2 => v(fs::umount(a[0])),
         nr::SYNC => v(fs::sync()),
+        nr::FCHDIR => v(fs::fchdir(a[0] as i32)),
+        nr::UTIMENSAT => v(fs::utimensat(a[0] as i32, a[1], a[2], a[3] as u32)),
+        nr::PPOLL => v(fs::ppoll(a[0], a[1], a[2])),
+        nr::PSELECT6 => v(fs::pselect6(a[0], a[1], a[2], a[3], a[4])),
 
         nr::EXIT | nr::EXIT_GROUP => crate::proc::exit(a[0] as i32),
         nr::CLONE => v(proc::clone(a[0])),
@@ -125,6 +129,15 @@ fn call(n: usize, a: [usize; 6], tf: &mut TrapFrame) -> KResult<Ret> {
         nr::UNAME => v(misc::uname(a[0])),
         nr::SYSINFO => v(misc::sysinfo(a[0])),
         nr::REBOOT => v(misc::reboot(a[0] as u32, a[1] as u32, a[2] as u32)),
+        nr::GETRANDOM => v(misc::getrandom(a[0], a[1], a[2] as u32)),
+        nr::SETHOSTNAME => v(misc::sethostname(a[0], a[1])),
+        nr::GETRUSAGE => v(misc::getrusage(a[0] as i32, a[1])),
+        nr::PRLIMIT64 => v(misc::prlimit64(a[0] as u32, a[1] as u32, a[2], a[3])),
+        nr::GETGROUPS => v(misc::getgroups(a[0], a[1])),
+        nr::SETGROUPS => v(misc::setgroups(a[0], a[1])),
+        nr::GETPRIORITY => v(misc::getpriority(a[0] as u32, a[1] as u32)),
+        nr::SETPRIORITY => v(misc::setpriority(a[0] as u32, a[1] as u32, a[2] as i32)),
+        nr::SYSLOG => v(misc::syslog(a[0] as u32, a[1], a[2])),
         _ => Err(Errno::ENOSYS),
     }
 }

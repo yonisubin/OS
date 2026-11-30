@@ -22,6 +22,7 @@ pub mod nr {
     pub const FTRUNCATE: usize = 46;
     pub const FACCESSAT: usize = 48;
     pub const CHDIR: usize = 49;
+    pub const FCHDIR: usize = 50;
     pub const FCHMODAT: usize = 53;
     pub const FCHOWNAT: usize = 54;
     pub const OPENAT: usize = 56;
@@ -33,19 +34,25 @@ pub mod nr {
     pub const WRITE: usize = 64;
     pub const READV: usize = 65;
     pub const WRITEV: usize = 66;
+    pub const PSELECT6: usize = 72;
+    pub const PPOLL: usize = 73;
     pub const READLINKAT: usize = 78;
     pub const NEWFSTATAT: usize = 79;
     pub const FSTAT: usize = 80;
     pub const SYNC: usize = 81;
+    pub const UTIMENSAT: usize = 88;
     pub const EXIT: usize = 93;
     pub const EXIT_GROUP: usize = 94;
     pub const NANOSLEEP: usize = 101;
     pub const CLOCK_GETTIME: usize = 113;
+    pub const SYSLOG: usize = 116;
     pub const SCHED_YIELD: usize = 124;
     pub const KILL: usize = 129;
     pub const RT_SIGACTION: usize = 134;
     pub const RT_SIGPROCMASK: usize = 135;
     pub const RT_SIGRETURN: usize = 139;
+    pub const SETPRIORITY: usize = 140;
+    pub const GETPRIORITY: usize = 141;
     pub const REBOOT: usize = 142;
     pub const SETGID: usize = 144;
     pub const SETUID: usize = 146;
@@ -54,7 +61,11 @@ pub mod nr {
     pub const GETPGID: usize = 155;
     pub const GETSID: usize = 156;
     pub const SETSID: usize = 157;
+    pub const GETGROUPS: usize = 158;
+    pub const SETGROUPS: usize = 159;
     pub const UNAME: usize = 160;
+    pub const SETHOSTNAME: usize = 161;
+    pub const GETRUSAGE: usize = 165;
     pub const UMASK: usize = 166;
     pub const GETTIMEOFDAY: usize = 169;
     pub const GETPID: usize = 172;
@@ -71,7 +82,9 @@ pub mod nr {
     pub const MMAP: usize = 222;
     pub const MPROTECT: usize = 226;
     pub const WAIT4: usize = 260;
+    pub const PRLIMIT64: usize = 261;
     pub const RENAMEAT2: usize = 276;
+    pub const GETRANDOM: usize = 278;
 }
 
 /// Error numbers (returned negated in a0).
@@ -526,4 +539,79 @@ pub mod auxv {
 /// Mount flags.
 pub mod mount {
     pub const MS_RDONLY: u32 = 1;
+}
+
+/// `poll`/`ppoll` events and `struct pollfd`.
+pub mod poll {
+    pub const POLLIN: u16 = 0x1;
+    pub const POLLPRI: u16 = 0x2;
+    pub const POLLOUT: u16 = 0x4;
+    pub const POLLERR: u16 = 0x8;
+    pub const POLLHUP: u16 = 0x10;
+    pub const POLLNVAL: u16 = 0x20;
+
+    #[repr(C)]
+    #[derive(Debug, Clone, Copy, Default)]
+    pub struct PollFd {
+        pub fd: i32,
+        pub events: u16,
+        pub revents: u16,
+    }
+}
+
+/// `struct rusage` (time fields are 64-bit, as on rv32 Linux).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Rusage {
+    pub utime: Timeval,
+    pub stime: Timeval,
+    pub maxrss: i32,
+    pub rest: [i32; 13],
+}
+
+pub mod rusage {
+    pub const SELF: i32 = 0;
+    pub const CHILDREN: i32 = -1;
+}
+
+/// Resource limits for `prlimit64`.
+pub mod rlimit {
+    #[repr(C)]
+    #[derive(Debug, Clone, Copy, Default)]
+    pub struct Rlimit64 {
+        pub cur: u64,
+        pub max: u64,
+    }
+    pub const INFINITY: u64 = u64::MAX;
+    pub const CPU: u32 = 0;
+    pub const FSIZE: u32 = 1;
+    pub const DATA: u32 = 2;
+    pub const STACK: u32 = 3;
+    pub const CORE: u32 = 4;
+    pub const NPROC: u32 = 6;
+    pub const NOFILE: u32 = 7;
+    pub const AS: u32 = 9;
+    pub const NLIMITS: u32 = 16;
+}
+
+/// `utimensat` special nanosecond values and flags.
+pub mod utime {
+    pub const UTIME_NOW: i64 = (1 << 30) - 1;
+    pub const UTIME_OMIT: i64 = (1 << 30) - 2;
+}
+
+/// `syslog` actions.
+pub mod syslog {
+    pub const READ_ALL: u32 = 3;
+    pub const READ_CLEAR: u32 = 4;
+    pub const CLEAR: u32 = 5;
+    pub const SIZE_UNREAD: u32 = 9;
+    pub const SIZE_BUFFER: u32 = 10;
+}
+
+/// `getpriority`/`setpriority` targets.
+pub mod prio {
+    pub const PROCESS: u32 = 0;
+    pub const PGRP: u32 = 1;
+    pub const USER: u32 = 2;
 }

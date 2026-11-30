@@ -15,6 +15,7 @@ pub mod io;
 pub mod process;
 pub mod signal;
 pub mod sys;
+pub mod term;
 pub mod time;
 
 pub use sys::{Errno, SysResult};

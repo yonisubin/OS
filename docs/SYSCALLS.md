@@ -22,6 +22,7 @@ Calling convention: `ecall` from U-mode, number in `a7`, arguments in `a0`–`a5
 | 46 | ftruncate | implemented |
 | 48 | faccessat | implemented |
 | 49 | chdir | implemented |
+| 50 | fchdir | implemented |
 | 53 | fchmodat | implemented |
 | 54 | fchownat | implemented |
 | 56 | openat | implemented |
@@ -33,19 +34,25 @@ Calling convention: `ecall` from U-mode, number in `a7`, arguments in `a0`–`a5
 | 64 | write | implemented |
 | 65 | readv | implemented |
 | 66 | writev | implemented |
+| 72 | pselect6 | implemented |
+| 73 | ppoll | implemented |
 | 78 | readlinkat | implemented |
 | 79 | newfstatat | implemented |
 | 80 | fstat | implemented |
 | 81 | sync | implemented |
+| 88 | utimensat | implemented |
 | 93 | exit | implemented |
 | 94 | exit_group | implemented |
 | 101 | nanosleep | implemented |
 | 113 | clock_gettime | implemented |
+| 116 | syslog | implemented |
 | 124 | sched_yield | implemented |
 | 129 | kill | implemented |
 | 134 | rt_sigaction | implemented |
 | 135 | rt_sigprocmask | implemented |
 | 139 | rt_sigreturn | implemented |
+| 140 | setpriority | implemented |
+| 141 | getpriority | implemented |
 | 142 | reboot | implemented |
 | 144 | setgid | implemented |
 | 146 | setuid | implemented |
@@ -54,7 +61,11 @@ Calling convention: `ecall` from U-mode, number in `a7`, arguments in `a0`–`a5
 | 155 | getpgid | implemented |
 | 156 | getsid | implemented |
 | 157 | setsid | implemented |
+| 158 | getgroups | implemented |
+| 159 | setgroups | implemented |
 | 160 | uname | implemented |
+| 161 | sethostname | implemented |
+| 165 | getrusage | implemented |
 | 166 | umask | implemented |
 | 169 | gettimeofday | implemented |
 | 172 | getpid | implemented |
@@ -71,10 +82,16 @@ Calling convention: `ecall` from U-mode, number in `a7`, arguments in `a0`–`a5
 | 222 | mmap | implemented |
 | 226 | mprotect | implemented |
 | 260 | wait4 | implemented |
+| 261 | prlimit64 | implemented |
 | 276 | renameat2 | implemented |
+| 278 | getrandom | implemented |
 
 Notes:
 - `clone` is supported with fork semantics only (`flags == SIGCHLD`). There are no threads.
 - `mmap` supports anonymous mappings and private file mappings. A file mapping is a copy, so writes are not shared back to the file.
 - `lseek` takes 32-bit offsets on RV32, so files are limited to 4 GiB, which is also the ext2 revision 1 limit.
 - `nanosleep`, `clock_gettime` and `gettimeofday` use Rux32's 64-bit `Timespec`/`Timeval` layout (see ABI.md), not the Linux time32 calls.
+- `ppoll` and `pselect6` ignore their signal-mask argument. Pipes, terminals and (later) sockets report readiness; regular files are always ready.
+- `prlimit64` reports limits but only the descriptor-table size (256) is enforced.
+- `setpriority`: niceness scales the scheduler time slice (default 2 ticks; nice ≥ 10 gets 1 tick, nice -20 gets 4).
+- `utimensat` stores only the modification time.

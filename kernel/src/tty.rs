@@ -176,6 +176,7 @@ impl Tty {
                 }
                 drop(st);
                 self.readers.wake_all();
+                crate::fs::poll::notify();
             } else if b == b'\n' {
                 echo_char(&t, b);
                 let mut line = core::mem::take(&mut st.line);
@@ -185,6 +186,7 @@ impl Tty {
                 }
                 drop(st);
                 self.readers.wake_all();
+                crate::fs::poll::notify();
             } else if st.line.len() < INPUT_MAX - 1 {
                 echo_char(&t, b);
                 st.line.push(b);
@@ -196,6 +198,7 @@ impl Tty {
             }
             drop(st);
             self.readers.wake_all();
+            crate::fs::poll::notify();
         }
     }
 
@@ -298,6 +301,16 @@ impl Inode for Tty {
         result
     }
 
+    fn poll(&self) -> u16 {
+        use abi::poll::*;
+        let st = self.state.lock();
+        if !st.input.is_empty() || st.eof > 0 {
+            POLLIN | POLLOUT
+        } else {
+            POLLOUT
+        }
+    }
+
     fn write_at(&self, _: u64, buf: &[u8], _: u32) -> KResult<usize> {
         let t = self.state.lock().termios;
         output(&t, buf);
@@ -328,6 +341,7 @@ impl Inode for Tty {
                 }
                 drop(st);
                 self.readers.wake_all();
+                crate::fs::poll::notify();
             }
             TIOCGPGRP => {
                 let pg = self.state.lock().fg_pgrp;

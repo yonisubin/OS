@@ -61,6 +61,11 @@ pub fn try_current() -> Option<Arc<Task>> {
     t
 }
 
+/// Runnable tasks: queued plus the one running (for the load average).
+pub fn nr_running() -> usize {
+    RUN_QUEUE.lock().len() + cpu().current.is_some() as usize
+}
+
 pub fn context_switches() -> u32 {
     SWITCHES.load(Ordering::Relaxed)
 }
@@ -166,7 +171,10 @@ pub fn run() -> ! {
             None => crate::mm::paging::activate_kernel(),
         }
         let cpu = cpu();
-        cpu.slice_left = TIME_SLICE;
+        // Niceness scales the time slice (2 ticks by default; 1 for nice
+        // >= 10, 4 for nice -20).
+        let nice = task.inner.lock().nice;
+        cpu.slice_left = (TIME_SLICE * (20 - nice) as u32 / 20).max(1);
         let ctx = task.ctx.get();
         cpu.current = Some(task);
         SWITCHES.fetch_add(1, Ordering::Relaxed);

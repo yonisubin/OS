@@ -91,6 +91,85 @@ fn pipes() -> Result<(), String> {
     }
 }
 
+fn poll_pipe() -> Result<(), String> {
+    use abi::poll::*;
+    let [r, w] = err(sys::pipe(), "pipe")?;
+    let mut p = [PollFd {
+        fd: r,
+        events: POLLIN,
+        revents: 0,
+    }];
+    // Nothing to read yet: a 30 ms timeout must expire.
+    let t0 = rux_ms();
+    check(err(sys::poll(&mut p, 30), "poll")? == 0, "poll timeout")?;
+    check(rux_ms() - t0 >= 25, "poll waited")?;
+    match err(sys::fork(), "fork")? {
+        0 => {
+            let ts = abi::Timespec {
+                sec: 0,
+                nsec: 50_000_000,
+            };
+            let _ = sys::nanosleep(&ts);
+            let _ = sys::write(w, b"x");
+            process::exit(0);
+        }
+        pid => {
+            // Blocks until the child writes.
+            check(err(sys::poll(&mut p, -1), "poll")? == 1, "poll ready")?;
+            check(p[0].revents & POLLIN != 0, "POLLIN")?;
+            let _ = sys::close(w);
+            err(process::wait(pid), "wait")?;
+            let mut b = [0u8; 4];
+            check(err(sys::read(r, &mut b), "read")? == 1, "read")?;
+            // Writer gone: hang-up is reported.
+            err(sys::poll(&mut p, 0), "poll")?;
+            check(p[0].revents & POLLHUP != 0, "POLLHUP")?;
+            let _ = sys::close(r);
+            Ok(())
+        }
+    }
+}
+
+fn rux_ms() -> i64 {
+    let t = sys::clock_gettime(abi::clock::MONOTONIC).unwrap_or_default();
+    t.sec * 1000 + t.nsec / 1_000_000
+}
+
+fn system_info() -> Result<(), String> {
+    let mut a = [0u8; 32];
+    let mut b = [0u8; 32];
+    err(sys::getrandom(&mut a), "getrandom")?;
+    err(sys::getrandom(&mut b), "getrandom")?;
+    check(a != b && a != [0; 32], "random bytes differ")?;
+    let p = format!("{DIR}/t");
+    err(fs::write(&p, b"t"), "create")?;
+    err(
+        sys::utimensat(abi::fcntl::AT_FDCWD, &fs::cstr(&p), Some(1_000_000)),
+        "utimensat",
+    )?;
+    check(err(fs::stat(&p), "stat")?.mtime == 1_000_000, "mtime set")?;
+    err(fs::remove_file(&p), "unlink")?;
+    for f in [
+        "/proc/stat",
+        "/proc/loadavg",
+        "/proc/meminfo",
+        "/proc/self/cmdline",
+    ] {
+        check(!err(fs::read(f), f)?.is_empty(), f)?;
+    }
+    check(
+        err(fs::read_dir("/proc/self/fd"), "fd dir")?.len() >= 3,
+        "fd entries",
+    )?;
+    check(
+        err(sys::syslog_read(false), "syslog")?.len() > 10,
+        "kernel log",
+    )?;
+    let lim = err(sys::getrlimit(abi::rlimit::NOFILE), "getrlimit")?;
+    check(lim.cur == 256, "NOFILE limit")?;
+    Ok(())
+}
+
 fn broken_pipe() -> Result<(), String> {
     let [r, w] = err(sys::pipe(), "pipe")?;
     let _ = sys::close(r);
@@ -267,6 +346,8 @@ const TESTS: &[Test] = &[
     ("directories", directories),
     ("pipes", pipes),
     ("broken_pipe", broken_pipe),
+    ("poll_pipe", poll_pipe),
+    ("system_info", system_info),
     ("signal_handlers", signal_handlers),
     ("segfault_kills_child", segfault_kills_child),
     ("memory_mapping", memory_mapping),

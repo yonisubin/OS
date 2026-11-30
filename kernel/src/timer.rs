@@ -30,6 +30,47 @@ pub fn on_interrupt() {
     TICKS.fetch_add(1, Ordering::Relaxed);
     program_next();
     TICK_QUEUE.wake_all();
+    crate::fs::poll::on_tick();
+    if TICKS.load(Ordering::Relaxed).is_multiple_of(5 * HZ as u32) {
+        update_loadavg();
+    }
+}
+
+// ---- CPU accounting and load average ----
+
+pub const CPU_USER: usize = 0;
+pub const CPU_SYS: usize = 1;
+pub const CPU_IDLE: usize = 2;
+static CPU_TIMES: [AtomicU32; 3] = [AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0)];
+
+pub fn account(kind: usize) {
+    CPU_TIMES[kind].fetch_add(1, Ordering::Relaxed);
+}
+
+/// Ticks spent in user mode, kernel mode and idle.
+pub fn cpu_times() -> [u32; 3] {
+    [0, 1, 2].map(|i| CPU_TIMES[i].load(Ordering::Relaxed))
+}
+
+/// Load averages over 1, 5 and 15 minutes, fixed point with 11 bits.
+static LOADAVG: [AtomicU32; 3] = [AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0)];
+const FSHIFT: u32 = 11;
+const FIXED_1: u32 = 1 << FSHIFT;
+/// exp(-5s/1min), exp(-5s/5min), exp(-5s/15min) in fixed point.
+const EXP: [u32; 3] = [1884, 2014, 2037];
+
+fn update_loadavg() {
+    let active = crate::proc::sched::nr_running() as u32 * FIXED_1;
+    for (i, e) in EXP.iter().enumerate() {
+        let old = LOADAVG[i].load(Ordering::Relaxed);
+        let new = (old * e + active * (FIXED_1 - e)) >> FSHIFT;
+        LOADAVG[i].store(new, Ordering::Relaxed);
+    }
+}
+
+/// Load averages in hundredths.
+pub fn loadavg() -> [u32; 3] {
+    [0, 1, 2].map(|i| LOADAVG[i].load(Ordering::Relaxed) * 100 / FIXED_1)
 }
 
 /// Tasks sleeping on the tick (re-check their deadline on every tick).

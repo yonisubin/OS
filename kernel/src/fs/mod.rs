@@ -7,6 +7,7 @@ pub mod dev;
 pub mod ext2fs;
 pub mod file;
 pub mod pipe;
+pub mod poll;
 pub mod procfs;
 pub mod tmpfs;
 

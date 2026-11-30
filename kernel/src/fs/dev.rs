@@ -15,6 +15,7 @@ pub const DEV_NULL: u32 = mkdev(1, 3);
 pub const DEV_ZERO: u32 = mkdev(1, 5);
 pub const DEV_RANDOM: u32 = mkdev(1, 8);
 pub const DEV_URANDOM: u32 = mkdev(1, 9);
+pub const DEV_FULL: u32 = mkdev(1, 7);
 pub const DEV_TTY: u32 = mkdev(5, 0);
 pub const DEV_CONSOLE: u32 = mkdev(5, 1);
 pub const DEV_TTY0: u32 = mkdev(4, 0);
@@ -32,6 +33,7 @@ pub fn open_device(rdev: u32) -> KResult<Arc<dyn Inode>> {
         DEV_NULL => Arc::new(Null),
         DEV_ZERO => Arc::new(Zero),
         DEV_RANDOM | DEV_URANDOM => Arc::new(Random),
+        DEV_FULL => Arc::new(Full),
         DEV_TTY | DEV_CONSOLE | DEV_TTY0 => crate::tty::console_tty(),
         _ => {
             return BLOCK_DEVICES
@@ -48,6 +50,7 @@ pub fn open_device(rdev: u32) -> KResult<Arc<dyn Inode>> {
 pub const NODES: &[(&str, u32, u32, u32)] = &[
     ("null", S_IFCHR, DEV_NULL, 0o666),
     ("zero", S_IFCHR, DEV_ZERO, 0o666),
+    ("full", S_IFCHR, DEV_FULL, 0o666),
     ("random", S_IFCHR, DEV_RANDOM, 0o666),
     ("urandom", S_IFCHR, DEV_URANDOM, 0o666),
     ("tty", S_IFCHR, DEV_TTY, 0o666),
@@ -96,17 +99,38 @@ impl Inode for Zero {
     inode_any!();
 }
 
+struct Full;
+
+impl Inode for Full {
+    fn stat(&self) -> abi::Stat {
+        chr_stat(DEV_FULL, 0o666)
+    }
+    fn read_at(&self, _: u64, buf: &mut [u8], _: u32) -> KResult<usize> {
+        buf.fill(0);
+        Ok(buf.len())
+    }
+    fn write_at(&self, _: u64, _: &[u8], _: u32) -> KResult<usize> {
+        Err(Errno::ENOSPC)
+    }
+    inode_any!();
+}
+
 struct Random;
 
 static RNG: SpinLock<u64> = SpinLock::new(0);
 
-/// xorshift64*, seeded from the time counter (not cryptographically secure).
+/// xorshift64*, reseeded with timer jitter on every call (not
+/// cryptographically secure).
 pub fn random_u64() -> u64 {
     let mut s = RNG.lock();
+    let t = crate::arch::riscv32::csr::time();
     if *s == 0 {
-        *s = crate::arch::riscv32::csr::time() | 1;
+        *s = t | 1;
     }
-    let mut x = *s;
+    let mut x = *s ^ t.rotate_left(29);
+    if x == 0 {
+        x = 0x9e37_79b9_7f4a_7c15;
+    }
     x ^= x >> 12;
     x ^= x << 25;
     x ^= x >> 27;
@@ -114,15 +138,19 @@ pub fn random_u64() -> u64 {
     x.wrapping_mul(0x2545_f491_4f6c_dd1d)
 }
 
+pub fn fill_random(buf: &mut [u8]) {
+    for chunk in buf.chunks_mut(8) {
+        let r = random_u64().to_le_bytes();
+        chunk.copy_from_slice(&r[..chunk.len()]);
+    }
+}
+
 impl Inode for Random {
     fn stat(&self) -> abi::Stat {
         chr_stat(DEV_URANDOM, 0o666)
     }
     fn read_at(&self, _: u64, buf: &mut [u8], _: u32) -> KResult<usize> {
-        for chunk in buf.chunks_mut(8) {
-            let r = random_u64().to_le_bytes();
-            chunk.copy_from_slice(&r[..chunk.len()]);
-        }
+        fill_random(buf);
         Ok(buf.len())
     }
     fn write_at(&self, _: u64, buf: &[u8], _: u32) -> KResult<usize> {

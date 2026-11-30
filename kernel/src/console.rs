@@ -54,13 +54,62 @@ pub fn write_bytes(bytes: &[u8]) {
 
 pub fn _print(args: fmt::Arguments) {
     let _ = CONSOLE.lock().write_fmt(args);
+    _log(args);
+}
+
+// ---- kernel log ring buffer (dmesg) ----
+
+const LOG_SIZE: usize = 16 * 1024;
+
+struct LogRing {
+    buf: [u8; LOG_SIZE],
+    /// Total bytes ever written; the ring holds the last `LOG_SIZE`.
+    written: usize,
+    /// Value of `written` when the log was last cleared.
+    cleared: usize,
+}
+
+static LOG: SpinLock<LogRing> = SpinLock::new(LogRing {
+    buf: [0; LOG_SIZE],
+    written: 0,
+    cleared: 0,
+});
+
+impl Write for LogRing {
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+        for &b in s.as_bytes() {
+            self.buf[self.written % LOG_SIZE] = b;
+            self.written += 1;
+        }
+        Ok(())
+    }
+}
+
+/// Appends a message to the kernel log only (not the console).
+pub fn _log(args: fmt::Arguments) {
+    let _ = LOG.lock().write_fmt(args);
+}
+
+/// Contents of the kernel log since it was last cleared.
+pub fn log_contents() -> alloc::vec::Vec<u8> {
+    let l = LOG.lock();
+    let start = l.cleared.max(l.written.saturating_sub(LOG_SIZE));
+    (start..l.written).map(|i| l.buf[i % LOG_SIZE]).collect()
+}
+
+pub fn log_clear() {
+    let mut l = LOG.lock();
+    l.cleared = l.written;
 }
 
 /// Breaks the console lock so a panic can always print.
 pub fn force_unlock() {
     // SAFETY: only called on the panic path, after which the previous
     // holder never runs again.
-    unsafe { CONSOLE.force_unlock() };
+    unsafe {
+        CONSOLE.force_unlock();
+        LOG.force_unlock();
+    }
 }
 
 /// Set by the `quiet` boot argument: suppresses informational messages.
@@ -71,6 +120,8 @@ macro_rules! kinfo {
     ($($arg:tt)*) => {
         if !$crate::console::QUIET.load(core::sync::atomic::Ordering::Relaxed) {
             println!($($arg)*);
+        } else {
+            $crate::console::_log(format_args!("{}\n", format_args!($($arg)*)));
         }
     };
 }

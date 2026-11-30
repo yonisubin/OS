@@ -53,6 +53,12 @@ pub trait Inode: Send + Sync + Any {
         Err(Errno::ENOTTY)
     }
 
+    /// Readiness for `poll` (`abi::poll::POLL*` bits). Objects whose state
+    /// changes asynchronously must call `fs::poll::notify` when it does.
+    fn poll(&self) -> u16 {
+        abi::poll::POLLIN | abi::poll::POLLOUT
+    }
+
     /// Whether reads/writes use and advance the file offset.
     fn seekable(&self) -> bool {
         let fmt = self.stat().mode & S_IFMT;
@@ -271,12 +277,12 @@ pub const MAY_EXEC: u32 = 1;
 
 /// Checks `mask` (MAY_*) against the current task's effective ids.
 pub fn check_access(st: &abi::Stat, mask: u32) -> KResult<()> {
-    let (uid, gid) = match sched::try_current() {
+    let (uid, in_group) = match sched::try_current() {
         Some(t) => {
             let i = t.inner.lock();
-            (i.euid, i.egid)
+            (i.euid, i.egid == st.gid || i.groups.contains(&st.gid))
         }
-        None => (0, 0),
+        None => (0, true),
     };
     if uid == 0 {
         // root may do anything except execute files with no x bit at all
@@ -287,7 +293,7 @@ pub fn check_access(st: &abi::Stat, mask: u32) -> KResult<()> {
     }
     let bits = if st.uid == uid {
         (st.mode >> 6) & 7
-    } else if st.gid == gid {
+    } else if in_group {
         (st.mode >> 3) & 7
     } else {
         st.mode & 7
