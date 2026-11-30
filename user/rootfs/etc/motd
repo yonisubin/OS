@@ -6,5 +6,6 @@
  |_| \_\\__,_/_/\_\____/_____|
 
  Welcome to Rux32, a UNIX-like OS for 32-bit RISC-V written in Rust.
- Type 'help' for shell syntax and 'ls /bin' for programs.
+ Type 'help' for shell syntax, 'ls /bin' for programs, 'man intro' for a tour.
+ Accounts: root (password rux32), user (password user, may use sudo).
 

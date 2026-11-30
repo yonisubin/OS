@@ -7,6 +7,7 @@ extern crate alloc;
 pub mod lineedit;
 pub mod shutil;
 pub mod textbuf;
+pub mod users;
 
 use alloc::string::String;
 use alloc::vec::Vec;

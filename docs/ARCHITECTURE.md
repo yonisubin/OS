@@ -210,6 +210,25 @@ Tests:
   - `cargo xtask utils-test` runs `tests/utils/*.t`: about 100 golden cases (command, standard input, expected output, exit status) executed on the user-mode emulator;
   - scenario `10-tools.txt` drives `tar`, `gzip`, `vi`, `edit`, `less`, `man` and `top` on QEMU.
 
+## U4: users and login
+
+- **Booting to a shell:** `init` starts `/bin/login`. The boot argument `init.autologin=NAME` logs in without a password instead (`cargo xtask run` and the tests use `root`, the browser uses `user`).
+- **`login`:**
+  - checks `/etc/shadow`;
+  - creates and hands over `/home/NAME` on the first login;
+  - sets supplementary groups, gid and uid, then starts the user's shell as a login shell;
+  - records the session in `/var/run/utmp` and `/var/log/wtmp`, which `who` and `last` read.
+- **Passwords** are SHA-256 crypt (`$5$`, glibc and OpenSSL compatible, in `textkit::crypt`). `xtask` generates `/etc/shadow` (mode 600) at image build time.
+- **Set-user-ID:** `exec` honours the set-user-ID and set-group-ID bits. `su`, `sudo` and `passwd` are installed set-user-ID root.
+  - An unprivileged `setuid(real uid)` only drops the effective id.
+  - A process running as root changes all of its ids.
+- **`sudo`:**
+  - is allowed for root and for members of `wheel`;
+  - asks for the caller's own password;
+  - remembers a successful authentication for 5 minutes in `/var/run/sudo`.
+- **Other new tools:** `useradd`, `userdel`, `groupadd`, `groups`, `id` (rewritten with names and groups), `whoami`, `who`, `last`. Their code shares the `apps::users` module.
+- **Tests:** scenario `11-users.txt` creates a user, sets a password through the no-echo prompt, and exercises `su` (right and wrong password), `sudo`, permission errors, `login` and `userdel`.
+
 ## Source map
 
 | Path | Purpose |

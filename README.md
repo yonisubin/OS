@@ -94,12 +94,25 @@ If QEMU cannot find the RISC-V BIOS, point Rux32 at a 32-bit OpenSBI build with 
 
 ## Trying things in the shell
 
+Accounts:
+
+| Name | Password | Notes |
+|---|---|---|
+| `root` | `rux32` | Administrator |
+| `user` | `user` | Member of `wheel`, so it may use `sudo` |
+
+How you start depends on where Rux32 runs:
+- `cargo xtask run` and the test suite log in as `root` automatically.
+- The browser version logs in as `user`.
+- The installed `rux32` launcher shows a login prompt.
+
 ```sh
 help                       # shell syntax
 ls -l /bin; cat /etc/motd
 for i in 1 2 3; do echo $((i * i)); done
 sleep 30                   # then Ctrl-Z, `jobs`, `fg`, Ctrl-C
 su user -c 'touch /etc/x'  # permission denied
+sudo id; passwd; useradd -m bob; who
 df; free; uptime; ps; mount
 selftest                   # run the in-guest test suite
 man ls                     # manual pages (apropos WORD searches them)

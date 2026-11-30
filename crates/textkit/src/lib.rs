@@ -6,6 +6,7 @@
 
 extern crate alloc;
 
+pub mod crypt;
 pub mod deflate;
 pub mod fmath;
 pub mod hash;

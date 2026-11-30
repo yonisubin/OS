@@ -139,7 +139,7 @@ pub fn run_all_with(kernel: &Path, disk: Option<&Path>, dir: &Path) {
     let mut child = qemu(&Machine {
         kernel,
         disk,
-        append: "",
+        append: "init.autologin=root",
     })
     .stdin(Stdio::piped())
     .stdout(Stdio::piped())

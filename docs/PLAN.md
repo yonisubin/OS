@@ -284,7 +284,7 @@ Phase 2 (a complete basic system, then networking):
 | U1 kernel groundwork (poll, kernel log, accounting, new system calls) | Done |
 | U2 interactive shell (line editing, history, functions, case, here-documents) | Done |
 | U3 everyday tools (about 110 programs, editors, pager, manuals, browser screen terminal) | Done |
-| U4 users and login | Planned |
+| U4 users and login | Done |
 | N1–N6 networking (sockets, virtio-net, IPv4/UDP/TCP, DHCP/DNS, tools, emulator gateway) | Planned |
 | N7 TLS in the guest | Stretch |
 

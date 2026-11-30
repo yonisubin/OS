@@ -97,4 +97,5 @@ dependencies = [
  "mkfs-rux",
  "rux-emu-core",
  "rxc",
+ "textkit",
 ]

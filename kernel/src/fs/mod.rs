@@ -215,7 +215,9 @@ fn read_inode(inode: &Arc<dyn Inode>) -> KResult<Vec<u8>> {
 
 /// Reads an executable for `execve` (must be a regular file with execute
 /// permission).
-pub fn read_exec(path: &str) -> KResult<Vec<u8>> {
+/// Reads an executable and returns its contents and status (the mode's
+/// set-user-ID/set-group-ID bits matter to `exec`).
+pub fn read_exec_stat(path: &str) -> KResult<(Vec<u8>, abi::Stat)> {
     let inode = vfs::lookup(path)?;
     let st = inode.stat();
     if st.mode & S_IFMT == S_IFDIR {
@@ -225,7 +227,7 @@ pub fn read_exec(path: &str) -> KResult<Vec<u8>> {
         return Err(Errno::EACCES);
     }
     check_access(&st, MAY_EXEC)?;
-    read_inode(&inode)
+    Ok((read_inode(&inode)?, st))
 }
 
 /// Mounts a file system of type `fstype` at `target`.

@@ -241,6 +241,10 @@ pub fn getgid() -> u32 {
     sc!(nr::GETGID).unwrap_or(0) as u32
 }
 
+pub fn getegid() -> u32 {
+    sc!(nr::GETEGID).unwrap_or(0) as u32
+}
+
 pub fn geteuid() -> u32 {
     sc!(nr::GETEUID).unwrap_or(0) as u32
 }

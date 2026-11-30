@@ -168,6 +168,12 @@ fn user_programs() -> Vec<String> {
 
 /// Builds the user programs (always optimized) and returns
 /// (path in the file system, mode, contents) for each file of the root
+/// Programs installed set-user-ID root.
+const SETUID_PROGRAMS: &[&str] = &["su", "sudo", "passwd"];
+
+/// Default accounts: (name, password). Hashes are generated at build time.
+const DEFAULT_PASSWORDS: &[(&str, &str)] = &[("root", "rux32"), ("user", "user")];
+
 /// Extra names for programs (symbolic links in /bin).
 const ALIASES: &[(&str, &str)] = &[
     ("[", "test"),
@@ -222,7 +228,13 @@ fn build_rootfs() -> Vec<(String, u16, Vec<u8>)> {
         );
         let data = std::fs::read(&dst).unwrap();
         let dir = if name == "init" { "sbin" } else { "bin" };
-        files.push((format!("{dir}/{name}"), 0o100755u16, data));
+        // Programs that switch users run set-user-ID root.
+        let mode = if SETUID_PROGRAMS.contains(&name.as_str()) {
+            0o104755u16
+        } else {
+            0o100755u16
+        };
+        files.push((format!("{dir}/{name}"), mode, data));
     }
     // Manual pages generated from each program's documentation comment.
     let src_dir = root().join("user/apps/src/bin");
@@ -250,6 +262,15 @@ fn build_rootfs() -> Vec<(String, u16, Vec<u8>)> {
     if extra.exists() {
         collect_tree(&extra, &extra, &mut files);
     }
+    // /etc/shadow with SHA-256 crypt hashes (fixed salts keep the image
+    // reproducible). Readable by root only.
+    let mut shadow = String::new();
+    for (i, (name, pw)) in DEFAULT_PASSWORDS.iter().enumerate() {
+        let salt = format!("rux32default{i}");
+        let hash = textkit::crypt::sha256_crypt(pw, &salt, 1000);
+        shadow.push_str(&format!("{name}:{hash}:19000:0:99999:7:::\n"));
+    }
+    files.push((String::from("etc/shadow"), 0o100600, shadow.into_bytes()));
     files
 }
 
@@ -510,7 +531,7 @@ fn run(opts: &Opts) {
     let mut c = qemu(&Machine {
         kernel: &kernel,
         disk: (!opts.ram).then_some(img.as_path()),
-        append: "",
+        append: "init.autologin=root",
     });
     if opts.gdb {
         c.args(["-s", "-S"]);

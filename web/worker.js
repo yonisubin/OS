@@ -193,7 +193,7 @@ function finishSelftest() {
 
 // Standard boot arguments: quiet, plus the terminal size from the page.
 let ttyArgs = "";
-const QUIET = () => ("quiet " + ttyArgs).trim();
+const QUIET = () => ("quiet init.autologin=user " + ttyArgs).trim();
 
 self.onmessage = async (e) => {
   const m = e.data;

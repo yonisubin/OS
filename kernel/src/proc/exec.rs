@@ -126,7 +126,7 @@ fn setup_stack(
 /// Replaces the current task's program. On success, the task's trap frame
 /// starts the new program when the task next returns to user mode.
 pub fn exec(path: &str, argv: &[String], envp: &[String]) -> KResult<()> {
-    let data = crate::fs::read_exec(path)?;
+    let (data, st) = crate::fs::read_exec_stat(path)?;
     let (aspace, entry, sp) = load(&data, argv, envp)?;
     drop(data);
 
@@ -142,6 +142,16 @@ pub fn exec(path: &str, argv: &[String], envp: &[String]) -> KResult<()> {
     };
     drop(old);
     task.files.lock().close_on_exec();
+    // Set-user-ID and set-group-ID programs run with the file's owner.
+    {
+        let mut i = task.inner.lock();
+        if st.mode & abi::mode::S_ISUID != 0 {
+            i.euid = st.uid;
+        }
+        if st.mode & abi::mode::S_ISGID != 0 {
+            i.egid = st.gid;
+        }
+    }
     task.signals.lock().reset_on_exec();
 
     let tf = TrapFrame {
