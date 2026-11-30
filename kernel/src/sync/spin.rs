@@ -44,43 +44,12 @@ impl<T: ?Sized> SpinLock<T> {
         }
     }
 
-    pub fn try_lock(&self) -> Option<SpinLockGuard<'_, T>> {
-        let irq_enabled = arch::disable_interrupts();
-        if self
-            .locked
-            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
-            .is_ok()
-        {
-            Some(SpinLockGuard {
-                lock: self,
-                irq_enabled,
-            })
-        } else {
-            arch::restore_interrupts(irq_enabled);
-            None
-        }
-    }
-
-    pub fn is_locked(&self) -> bool {
-        self.locked.load(Ordering::Relaxed)
-    }
-
     /// Forcibly releases the lock (used by the panic path only).
     ///
     /// # Safety
     /// The current holder must never touch the data again.
     pub unsafe fn force_unlock(&self) {
         self.locked.store(false, Ordering::Release);
-    }
-
-    /// Raw access to the data without locking.
-    ///
-    /// # Safety
-    /// The caller must guarantee exclusive access.
-    #[allow(clippy::mut_from_ref)]
-    pub unsafe fn get_unchecked(&self) -> &mut T {
-        // SAFETY: guaranteed by the caller.
-        unsafe { &mut *self.data.get() }
     }
 }
 

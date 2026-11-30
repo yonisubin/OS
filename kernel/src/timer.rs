@@ -48,10 +48,15 @@ pub fn sleep_ticks_interruptible(n: u64, interrupted: impl FnMut() -> bool) -> b
     TICK_QUEUE.wait_until_or(|| ticks() >= deadline, interrupted)
 }
 
-/// Converts nanoseconds to ticks, rounding up.
+/// Converts nanoseconds to ticks, rounding up and adding one tick so a
+/// sleep lasts at least `ns` even when it starts mid-tick.
 pub fn ns_to_ticks(ns: u64) -> u64 {
     let per_tick = 1_000_000_000 / HZ;
-    ns.div_ceil(per_tick)
+    if ns == 0 {
+        0
+    } else {
+        ns.div_ceil(per_tick) + 1
+    }
 }
 
 /// Ticks since the timer was started.

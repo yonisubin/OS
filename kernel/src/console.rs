@@ -63,6 +63,18 @@ pub fn force_unlock() {
     unsafe { CONSOLE.force_unlock() };
 }
 
+/// Set by the `quiet` boot argument: suppresses informational messages.
+pub static QUIET: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// Informational kernel message (hidden with the `quiet` boot argument).
+macro_rules! kinfo {
+    ($($arg:tt)*) => {
+        if !$crate::console::QUIET.load(core::sync::atomic::Ordering::Relaxed) {
+            println!($($arg)*);
+        }
+    };
+}
+
 macro_rules! print {
     ($($arg:tt)*) => ($crate::console::_print(format_args!($($arg)*)));
 }

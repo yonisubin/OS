@@ -283,10 +283,26 @@ pub fn mkdirat(dirfd: i32, path: usize, mode: u32) -> KResult<usize> {
     Ok(0)
 }
 
-pub fn mknod(path: &str, mode: u32, rdev: u32) -> KResult<()> {
-    let (dir, _, name) = parent_for_write(path)?;
-    let (uid, gid, _) = creds();
-    dir.create(&name, mode, rdev, uid, gid).map(|_| ())
+pub fn mknodat(dirfd: i32, path: usize, mode: u32, rdev: u32) -> KResult<usize> {
+    let p = user_path(dirfd, path)?;
+    let kind = mode & S_IFMT;
+    if !matches!(kind, S_IFCHR | S_IFBLK | S_IFIFO | S_IFREG) {
+        return Err(Errno::EINVAL);
+    }
+    if kind != S_IFREG && kind != S_IFIFO {
+        super::proc::root_required()?;
+    }
+    let (dir, _, name) = parent_for_write(&p)?;
+    let (uid, gid, umask) = creds();
+    dir.create(&name, kind | (mode & 0o7777 & !umask), rdev, uid, gid)?;
+    Ok(0)
+}
+
+pub fn statfs(path: usize, buf: usize) -> KResult<usize> {
+    let p = read_path(path)?;
+    let s = vfs::lookup(&p)?.statfs();
+    write_user(buf, &s)?;
+    Ok(0)
 }
 
 /// Sticky directories: only the owner of the entry (or dir) may remove it.

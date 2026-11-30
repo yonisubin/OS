@@ -1,0 +1,17 @@
+# Users, permissions, disk usage, and the in-guest self-test.
+> su user -c 'id; touch /etc/nope'
+< uid=1000(user)
+< Permission denied
+> su user -c 'echo hi > /tmp/userfile; ls -l /tmp/userfile'
+< 1000 1000
+> df
+< /dev/vda
+< Mounted on
+> uptime
+< processes
+> free
+< Mem:
+> date +%s
+< 1
+> selftest
+< selftest: all 11 tests passed

@@ -34,11 +34,6 @@ pub fn entries() -> impl Iterator<Item = Entry> {
     })
 }
 
-pub fn find(path: &str) -> Option<&'static [u8]> {
-    let path = path.trim_start_matches('/');
-    entries().find(|e| e.path == path).map(|e| e.data)
-}
-
 pub fn size() -> usize {
     INITRD.len()
 }

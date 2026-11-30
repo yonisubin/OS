@@ -1,69 +1,80 @@
-# Rux32 system calls (draft)
+# Rux32 system calls
 
-Numbering follows Linux `include/uapi/asm-generic/unistd.h` (the table used by riscv32 Linux). This keeps a future musl/C port simple. Status is updated as each milestone lands.
+Numbering follows Linux `include/uapi/asm-generic/unistd.h`, the table used by riscv32 Linux. This keeps a future musl/C port simple. The numbers are defined once, in `crates/abi/src/lib.rs` (`abi::nr`), and the kernel dispatches them in `kernel/src/syscall/mod.rs`. Structure layouts are documented in [ABI.md](ABI.md).
 
-| No. | Name | Milestone | Status |
-|---:|---|---|---|
-| 17 | getcwd | M6 | planned |
-| 23 | dup | M6 | planned |
-| 24 | dup3 | M6 | planned |
-| 25 | fcntl | M6 | planned |
-| 29 | ioctl | M6 | planned |
-| 34 | mkdirat | M7 | planned |
-| 35 | unlinkat | M7 | planned |
-| 36 | symlinkat | M7 | planned |
-| 37 | linkat | M7 | planned |
-| 39 | umount2 | M7 | planned |
-| 40 | mount | M7 | planned |
-| 46 | ftruncate | M7 | planned |
-| 48 | faccessat | M7 | planned |
-| 49 | chdir | M6 | planned |
-| 53 | fchmodat | M10 | planned |
-| 54 | fchownat | M10 | planned |
-| 56 | openat | M6 | planned |
-| 57 | close | M6 | planned |
-| 59 | pipe2 | M6 | planned |
-| 61 | getdents64 | M6 | planned |
-| 62 | lseek | M6 | planned |
-| 63 | read | M4 | planned |
-| 64 | write | M4 | planned |
-| 65 | readv | M6 | planned |
-| 66 | writev | M6 | planned |
-| 78 | readlinkat | M7 | planned |
-| 79 | newfstatat | M6 | planned |
-| 80 | fstat | M6 | planned |
-| 81 | sync | M7 | planned |
-| 93 | exit | M4 | planned |
-| 94 | exit_group | M4 | planned |
-| 101 | nanosleep | M5 | planned |
-| 113 | clock_gettime | M10 | planned |
-| 124 | sched_yield | M4 | planned |
-| 129 | kill | M8 | planned |
-| 134 | rt_sigaction | M8 | planned |
-| 135 | rt_sigprocmask | M8 | planned |
-| 139 | rt_sigreturn | M8 | planned |
-| 142 | reboot | M10 | planned |
-| 144 | setgid | M10 | planned |
-| 146 | setuid | M10 | planned |
-| 153 | times | M10 | planned |
-| 154 | setpgid | M8 | planned |
-| 155 | getpgid | M8 | planned |
-| 157 | setsid | M8 | planned |
-| 160 | uname | M5 | planned |
-| 169 | gettimeofday | M10 | planned |
-| 172 | getpid | M4 | planned |
-| 173 | getppid | M5 | planned |
-| 174 | getuid | M10 | planned |
-| 176 | getgid | M10 | planned |
-| 214 | brk | M5 | planned |
-| 215 | munmap | M10 | planned |
-| 220 | clone | M5 | planned |
-| 221 | execve | M5 | planned |
-| 222 | mmap | M10 | planned |
-| 226 | mprotect | M10 | planned |
-| 260 | wait4 | M5 | planned |
-| 276 | renameat2 | M7 | planned |
+Calling convention: `ecall` from U-mode, number in `a7`, arguments in `a0`–`a5`, result in `a0`. Errors come back as `-errno`. Any other number returns `-ENOSYS`.
+
+| No. | Name | Status |
+|---:|---|---|
+| 17 | getcwd | implemented |
+| 23 | dup | implemented |
+| 24 | dup3 | implemented |
+| 25 | fcntl | implemented |
+| 29 | ioctl | implemented |
+| 33 | mknodat | implemented |
+| 34 | mkdirat | implemented |
+| 35 | unlinkat | implemented |
+| 36 | symlinkat | implemented |
+| 37 | linkat | implemented |
+| 39 | umount2 | implemented |
+| 40 | mount | implemented |
+| 43 | statfs | implemented |
+| 46 | ftruncate | implemented |
+| 48 | faccessat | implemented |
+| 49 | chdir | implemented |
+| 53 | fchmodat | implemented |
+| 54 | fchownat | implemented |
+| 56 | openat | implemented |
+| 57 | close | implemented |
+| 59 | pipe2 | implemented |
+| 61 | getdents64 | implemented |
+| 62 | lseek | implemented |
+| 63 | read | implemented |
+| 64 | write | implemented |
+| 65 | readv | implemented |
+| 66 | writev | implemented |
+| 78 | readlinkat | implemented |
+| 79 | newfstatat | implemented |
+| 80 | fstat | implemented |
+| 81 | sync | implemented |
+| 93 | exit | implemented |
+| 94 | exit_group | implemented |
+| 101 | nanosleep | implemented |
+| 113 | clock_gettime | implemented |
+| 124 | sched_yield | implemented |
+| 129 | kill | implemented |
+| 134 | rt_sigaction | implemented |
+| 135 | rt_sigprocmask | implemented |
+| 139 | rt_sigreturn | implemented |
+| 142 | reboot | implemented |
+| 144 | setgid | implemented |
+| 146 | setuid | implemented |
+| 153 | times | implemented |
+| 154 | setpgid | implemented |
+| 155 | getpgid | implemented |
+| 156 | getsid | implemented |
+| 157 | setsid | implemented |
+| 160 | uname | implemented |
+| 166 | umask | implemented |
+| 169 | gettimeofday | implemented |
+| 172 | getpid | implemented |
+| 173 | getppid | implemented |
+| 174 | getuid | implemented |
+| 175 | geteuid | implemented |
+| 176 | getgid | implemented |
+| 177 | getegid | implemented |
+| 179 | sysinfo | implemented |
+| 214 | brk | implemented |
+| 215 | munmap | implemented |
+| 220 | clone | implemented |
+| 221 | execve | implemented |
+| 222 | mmap | implemented |
+| 226 | mprotect | implemented |
+| 260 | wait4 | implemented |
+| 276 | renameat2 | implemented |
 
 Notes:
-- On 32-bit Linux, some calls use `_time64` variants (for example `clock_gettime64` = 403). Rux32 will implement those numbers too when the userland needs them.
-- `clone` is used with fork semantics only (`SIGCHLD` flag, no thread sharing) until threads are added.
+- `clone` is supported with fork semantics only (`flags == SIGCHLD`). There are no threads.
+- `mmap` supports anonymous mappings and private file mappings. A file mapping is a copy, so writes are not shared back to the file.
+- `lseek` takes 32-bit offsets on RV32, so files are limited to 4 GiB, which is also the ext2 revision 1 limit.
+- `nanosleep`, `clock_gettime` and `gettimeofday` use Rux32's 64-bit `Timespec`/`Timeval` layout (see ABI.md), not the Linux time32 calls.

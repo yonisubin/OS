@@ -2,6 +2,7 @@
 
 macro_rules! csr_rw {
     ($name:ident, $csr:literal) => {
+        #[allow(dead_code)]
         pub mod $name {
             #[inline(always)]
             pub fn read() -> usize {
@@ -42,8 +43,10 @@ csr_rw!(satp, "satp");
 pub const SSTATUS_SIE: usize = 1 << 1;
 pub const SSTATUS_SPIE: usize = 1 << 5;
 pub const SSTATUS_SPP: usize = 1 << 8;
+#[allow(dead_code)]
 pub const SSTATUS_SUM: usize = 1 << 18;
 
+#[allow(dead_code)]
 pub const SIE_SSIE: usize = 1 << 1;
 pub const SIE_STIE: usize = 1 << 5;
 pub const SIE_SEIE: usize = 1 << 9;

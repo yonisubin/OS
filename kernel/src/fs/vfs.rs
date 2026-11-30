@@ -125,6 +125,11 @@ pub trait Inode: Send + Sync + Any {
         Ok(())
     }
 
+    /// Statistics of the file system this inode lives on.
+    fn statfs(&self) -> abi::StatFs {
+        abi::StatFs::default()
+    }
+
     fn as_any(&self) -> &dyn Any;
 
     fn as_any_arc(self: Arc<Self>) -> Arc<dyn Any + Send + Sync>;

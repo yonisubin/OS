@@ -11,12 +11,14 @@ pub mod nr {
     pub const DUP3: usize = 24;
     pub const FCNTL: usize = 25;
     pub const IOCTL: usize = 29;
+    pub const MKNODAT: usize = 33;
     pub const MKDIRAT: usize = 34;
     pub const UNLINKAT: usize = 35;
     pub const SYMLINKAT: usize = 36;
     pub const LINKAT: usize = 37;
     pub const UMOUNT2: usize = 39;
     pub const MOUNT: usize = 40;
+    pub const STATFS: usize = 43;
     pub const FTRUNCATE: usize = 46;
     pub const FACCESSAT: usize = 48;
     pub const CHDIR: usize = 49;
@@ -221,6 +223,17 @@ pub struct Stat {
     pub atime: i64,
     pub mtime: i64,
     pub ctime: i64,
+}
+
+/// File system statistics (`statfs`).
+#[repr(C)]
+#[derive(Debug, Default, Clone, Copy)]
+pub struct StatFs {
+    pub block_size: u32,
+    pub blocks: u32,
+    pub free_blocks: u32,
+    pub files: u32,
+    pub free_files: u32,
 }
 
 /// Directory entry types (`d_type`).

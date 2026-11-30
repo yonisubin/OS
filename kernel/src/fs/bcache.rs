@@ -31,10 +31,6 @@ impl CachedDisk {
         }
     }
 
-    pub fn size_bytes(&self) -> u64 {
-        self.dev.capacity * SECTOR as u64
-    }
-
     fn line(&mut self, n: u64) -> KResult<&mut Vec<u8>> {
         self.clock += 1;
         let clock = self.clock;

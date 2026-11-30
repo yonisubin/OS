@@ -76,15 +76,6 @@ impl Ext2Inode {
         }
         Ok(o)
     }
-
-    /// Free space in bytes (for `df`).
-    pub fn free_bytes(&self) -> KResult<(u64, u64)> {
-        let s = self.with(|fs| Ok(fs.statfs()))?;
-        Ok((
-            s.blocks as u64 * s.block_size as u64,
-            s.free_blocks as u64 * s.block_size as u64,
-        ))
-    }
 }
 
 impl Inode for Ext2Inode {
@@ -211,6 +202,20 @@ impl Inode for Ext2Inode {
 
     fn fs_id(&self) -> usize {
         self.fs.id
+    }
+
+    fn statfs(&self) -> abi::StatFs {
+        let s = self.with(|fs| Ok(fs.statfs()));
+        match s {
+            Ok(s) => abi::StatFs {
+                block_size: s.block_size,
+                blocks: s.blocks,
+                free_blocks: s.free_blocks,
+                files: s.inodes,
+                free_files: s.free_inodes,
+            },
+            Err(_) => abi::StatFs::default(),
+        }
     }
 
     inode_any!();

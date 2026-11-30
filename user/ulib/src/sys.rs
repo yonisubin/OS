@@ -201,6 +201,16 @@ pub fn umount(target: &[u8]) -> SysResult<()> {
     sc!(nr::UMOUNT2, target.as_ptr(), 0).map(|_| ())
 }
 
+pub fn statfs(path: &[u8]) -> SysResult<abi::StatFs> {
+    let mut s = abi::StatFs::default();
+    sc!(nr::STATFS, path.as_ptr(), &mut s as *mut abi::StatFs)?;
+    Ok(s)
+}
+
+pub fn mknodat(dirfd: i32, path: &[u8], mode: u32, dev: u32) -> SysResult<()> {
+    sc!(nr::MKNODAT, dirfd, path.as_ptr(), mode, dev).map(|_| ())
+}
+
 pub fn sync() {
     let _ = sc!(nr::SYNC);
 }

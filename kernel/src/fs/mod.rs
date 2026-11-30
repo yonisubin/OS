@@ -114,16 +114,14 @@ pub fn mount_standard() {
             .unwrap();
     }
     let _ = vfs::mount("/dev", devfs.clone(), "devtmpfs", "devtmpfs");
-    let _ = vfs::mount("/tmp", TmpFs::new_root(), "tmpfs", "tmpfs");
+    let tmp = TmpFs::new_root();
+    let _ = tmp.set_attr(vfs::SetAttr {
+        mode: Some(0o1777),
+        ..Default::default()
+    });
+    let _ = vfs::mount("/tmp", tmp, "tmpfs", "tmpfs");
     let _ = vfs::mount("/proc", procfs::new_root(), "proc", "proc");
     let _ = devfs;
-}
-
-/// Adds a device node to /dev at run time.
-pub fn add_dev_node(name: &str, kind: u32, rdev: u32, mode: u32) {
-    if let Ok(dev) = vfs::lookup("/dev") {
-        let _ = dev.create(name, kind | mode, rdev, 0, 0);
-    }
 }
 
 fn creds() -> (u32, u32, u32) {
@@ -194,12 +192,6 @@ pub fn open(path: &str, flags: u32, mode: u32) -> KResult<Arc<File>> {
         inode.truncate(0)?;
     }
     Ok(File::new(inode, flags, &canon))
-}
-
-/// Reads a whole file.
-pub fn read_file(path: &str) -> KResult<Vec<u8>> {
-    let inode = vfs::lookup(path)?;
-    read_inode(&inode)
 }
 
 fn read_inode(inode: &Arc<dyn Inode>) -> KResult<Vec<u8>> {

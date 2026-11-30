@@ -17,6 +17,7 @@ pub fn try_zeroed(len: usize) -> KResult<alloc::vec::Vec<u8>> {
 
 macro_rules! errnos {
     ($($name:ident),* $(,)?) => {
+        #[allow(dead_code)]
         impl Errno {
             $(pub const $name: Errno = Errno(abi::errno::$name);)*
         }

@@ -122,14 +122,6 @@ pub fn kernel_range() -> (usize, usize) {
     )
 }
 
-/// Address range of the boot stack.
-pub fn boot_stack() -> (usize, usize) {
-    (
-        &raw const __stack_bottom as usize,
-        &raw const __stack_top as usize,
-    )
-}
-
 /// Enables supervisor interrupts on this hart.
 pub fn enable_interrupts() {
     csr::sstatus::set(csr::SSTATUS_SIE);

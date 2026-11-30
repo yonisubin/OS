@@ -91,6 +91,14 @@ This document tracks the kernel's actual design. It grows with each milestone; [
 - **Root file system.** At boot the kernel probes the virtio devices. If `/dev/vda` holds ext2 it becomes the root; otherwise the initramfs is used. Boot argument `root=initrd` forces the initramfs.
 - **`mkfs-rux`** (`tools/mkfs-rux`) builds images (`cargo xtask image`, or `mkfs-rux new img 64 dir/`) and reads them on the host (`mkfs-rux ls|cat`). `cargo xtask test` uses it to check that a file written inside Rux32 is readable on the host.
 
+## M10: hardening
+
+- **Permissions.** Read/write/execute checks use the effective uid/gid. `/tmp` is sticky, so only the owner of an entry may remove it. Only root may call `setuid` to another user, `mount`, `reboot` or `mknod` for devices. `su` switches users (there are no passwords).
+- **Memory pressure.** User pages cannot take the last 4 MiB of RAM (`USER_RESERVE_FRAMES`). Kernel buffers sized by user input use fallible allocation, so running out of memory fails the request or kills the process instead of panicking.
+- **Time.** The wall clock comes from the Goldfish RTC (`clock_gettime(REALTIME)`, `date`). Sleeps always last at least the requested time.
+- **Logging.** The `quiet` boot argument hides informational boot messages.
+- **`selftest`** (`user/apps/src/bin/selftest.rs`) runs 11 in-guest checks: files, directories, pipes, EPIPE, signal handlers and masks, SIGSEGV, mmap/mprotect, permissions, sleep and the clock, and process and file-system stress with a leak check. It runs at boot under `init.test=1` and as scenario `07-system.txt`.
+
 ## Source map
 
 | Path | Purpose |

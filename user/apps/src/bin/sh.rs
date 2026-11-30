@@ -1252,9 +1252,11 @@ impl Shell {
         let mut remaining: Vec<u32> = job.pids.clone();
         let last = *job.pids.last().unwrap();
         let mut stopped = false;
-        while !remaining.is_empty() {
-            match sys::wait4(-(job.pgid as i32), WUNTRACED) {
-                Ok((pid, st)) => {
+        // Wait for each process of the job (by pid, so this also works
+        // when no process group was set up, i.e. in non-interactive shells).
+        while let Some(&pid) = remaining.first() {
+            match sys::wait4(pid as i32, WUNTRACED) {
+                Ok((_, st)) => {
                     if if_stopped(st) {
                         stopped = true;
                         break;
@@ -1265,7 +1267,9 @@ impl Shell {
                     }
                 }
                 Err(Errno(abi::errno::EINTR)) => continue,
-                Err(_) => break,
+                Err(_) => {
+                    remaining.retain(|&p| p != pid);
+                }
             }
         }
         if self.interactive {

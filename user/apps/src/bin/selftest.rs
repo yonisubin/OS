@@ -1,0 +1,304 @@
+//! selftest: in-guest system test suite (run by `init test`, by the web
+//! page's "Run self-test" button, or by hand). Prints one line per test and
+//! exits non-zero if any failed.
+
+#![no_std]
+#![no_main]
+
+use abi::signal::*;
+use core::sync::atomic::{AtomicU32, Ordering};
+use ulib::prelude::*;
+use ulib::signal::{self as sig, Handler};
+
+type Test = (&'static str, fn() -> Result<(), String>);
+
+fn check(cond: bool, what: &str) -> Result<(), String> {
+    if cond {
+        Ok(())
+    } else {
+        Err(String::from(what))
+    }
+}
+
+fn err<T>(r: SysResult<T>, what: &str) -> Result<T, String> {
+    r.map_err(|e| format!("{what}: {e}"))
+}
+
+const DIR: &str = "/tmp/selftest";
+
+fn files() -> Result<(), String> {
+    let p = format!("{DIR}/f");
+    err(fs::write(&p, b"hello world"), "write")?;
+    check(err(fs::read(&p), "read")? == b"hello world", "content")?;
+    let f = err(fs::File::open_with(&p, abi::fcntl::O_RDWR, 0), "open")?;
+    err(f.seek(6, abi::fcntl::SEEK_SET), "seek")?;
+    err(f.write_all(b"rux32"), "overwrite")?;
+    drop(f);
+    check(err(fs::read(&p), "reread")? == b"hello rux32", "seek+write")?;
+    err(fs::rename(&p, &format!("{DIR}/g")), "rename")?;
+    check(!fs::exists(&p), "old name gone")?;
+    err(fs::symlink("g", &format!("{DIR}/l")), "symlink")?;
+    check(
+        err(fs::read(&format!("{DIR}/l")), "read via symlink")? == b"hello rux32",
+        "symlink",
+    )?;
+    err(fs::remove_file(&format!("{DIR}/l")), "unlink")?;
+    err(fs::remove_file(&format!("{DIR}/g")), "unlink")?;
+    check(
+        fs::remove_file(&format!("{DIR}/g")) == Err(Errno(abi::errno::ENOENT)),
+        "ENOENT",
+    )
+}
+
+fn directories() -> Result<(), String> {
+    let d = format!("{DIR}/d");
+    err(fs::mkdir(&d, 0o755), "mkdir")?;
+    for i in 0..50 {
+        err(fs::write(&format!("{d}/{i}"), b"x"), "create")?;
+    }
+    let n = err(fs::read_dir(&d), "readdir")?.len();
+    check(n == 52, "readdir count")?;
+    check(
+        fs::remove_dir(&d) == Err(Errno(abi::errno::ENOTEMPTY)),
+        "ENOTEMPTY",
+    )?;
+    for i in 0..50 {
+        err(fs::remove_file(&format!("{d}/{i}")), "remove")?;
+    }
+    err(fs::remove_dir(&d), "rmdir")
+}
+
+fn pipes() -> Result<(), String> {
+    let [r, w] = err(sys::pipe(), "pipe")?;
+    match err(sys::fork(), "fork")? {
+        0 => {
+            let _ = sys::close(r);
+            let data = vec![7u8; 200_000];
+            let ok = io::write_all(w, &data).is_ok();
+            process::exit(if ok { 0 } else { 1 });
+        }
+        pid => {
+            let _ = sys::close(w);
+            let got = err(io::read_to_end(r), "read")?;
+            let _ = sys::close(r);
+            let st = err(process::wait(pid), "wait")?;
+            check(
+                got.len() == 200_000 && got.iter().all(|&b| b == 7),
+                "pipe data",
+            )?;
+            check(st == 0, "writer status")
+        }
+    }
+}
+
+fn broken_pipe() -> Result<(), String> {
+    let [r, w] = err(sys::pipe(), "pipe")?;
+    let _ = sys::close(r);
+    let _ = sig::signal(SIGPIPE, Handler::Ignore);
+    let res = sys::write(w, b"x");
+    let _ = sig::signal(SIGPIPE, Handler::Default);
+    let _ = sys::close(w);
+    check(res == Err(Errno(abi::errno::EPIPE)), "EPIPE")
+}
+
+static GOT: AtomicU32 = AtomicU32::new(0);
+
+extern "C" fn on_usr1(s: u32) {
+    GOT.store(s, Ordering::SeqCst);
+}
+
+fn signal_handlers() -> Result<(), String> {
+    err(sig::signal(SIGUSR1, Handler::Func(on_usr1)), "sigaction")?;
+    err(sys::kill(sys::getpid() as i32, SIGUSR1), "kill")?;
+    check(GOT.load(Ordering::SeqCst) == SIGUSR1, "handler ran")?;
+    // A blocked signal stays pending until unblocked.
+    GOT.store(0, Ordering::SeqCst);
+    err(sig::block(sig::bit(SIGUSR1)), "block")?;
+    err(sys::kill(sys::getpid() as i32, SIGUSR1), "kill")?;
+    check(GOT.load(Ordering::SeqCst) == 0, "blocked")?;
+    err(sig::unblock(sig::bit(SIGUSR1)), "unblock")?;
+    check(
+        GOT.load(Ordering::SeqCst) == SIGUSR1,
+        "delivered after unblock",
+    )?;
+    err(sig::signal(SIGUSR1, Handler::Default), "reset")
+}
+
+fn segfault_kills_child() -> Result<(), String> {
+    match err(sys::fork(), "fork")? {
+        0 => {
+            // SAFETY: deliberately faulting write.
+            unsafe { core::ptr::write_volatile(8 as *mut u32, 1) };
+            process::exit(0);
+        }
+        pid => {
+            let st = err(process::wait(pid), "wait")?;
+            check(
+                abi::wait::if_signaled(st) && abi::wait::term_sig(st) == SIGSEGV,
+                "SIGSEGV",
+            )
+        }
+    }
+}
+
+fn memory_mapping() -> Result<(), String> {
+    use abi::mman::*;
+    let len = 64 * 1024;
+    let a = err(
+        sys::mmap(
+            0,
+            len,
+            PROT_READ | PROT_WRITE,
+            MAP_PRIVATE | MAP_ANONYMOUS,
+            -1,
+            0,
+        ),
+        "mmap",
+    )?;
+    // SAFETY: freshly mapped, zero-filled region of `len` bytes.
+    let s = unsafe { core::slice::from_raw_parts_mut(a as *mut u8, len) };
+    check(s.iter().all(|&b| b == 0), "zero fill")?;
+    s.fill(0x42);
+    check(s[len - 1] == 0x42, "write")?;
+    // Read-only after mprotect: a child writing to it must die.
+    err(sys::mprotect(a, len, PROT_READ), "mprotect")?;
+    match err(sys::fork(), "fork")? {
+        0 => {
+            // SAFETY: deliberately faulting write.
+            unsafe { core::ptr::write_volatile(a as *mut u8, 1) };
+            process::exit(0);
+        }
+        pid => {
+            let st = err(process::wait(pid), "wait")?;
+            check(
+                abi::wait::if_signaled(st),
+                "write to read-only mapping faults",
+            )?;
+        }
+    }
+    err(sys::munmap(a, len), "munmap")?;
+    // File mapping.
+    let p = format!("{DIR}/m");
+    err(fs::write(&p, b"mapped file"), "write")?;
+    let f = err(fs::File::open(&p), "open")?;
+    let m = err(
+        sys::mmap(0, 4096, PROT_READ, MAP_PRIVATE, f.fd(), 0),
+        "mmap file",
+    )?;
+    // SAFETY: mapping of at least 11 bytes.
+    let v = unsafe { core::slice::from_raw_parts(m as *const u8, 11) };
+    check(v == b"mapped file", "file mapping content")?;
+    err(sys::munmap(m, 4096), "munmap")?;
+    err(fs::remove_file(&p), "unlink")
+}
+
+fn permissions() -> Result<(), String> {
+    let p = format!("{DIR}/secret");
+    err(fs::write(&p, b"root only"), "write")?;
+    err(fs::chmod(&p, 0o600), "chmod")?;
+    match err(sys::fork(), "fork")? {
+        0 => {
+            let _ = sys::setgid(1000);
+            let _ = sys::setuid(1000);
+            let denied = fs::read(&p) == Err(Errno(abi::errno::EACCES));
+            let passwd = matches!(
+                fs::File::open_with("/etc/passwd", abi::fcntl::O_WRONLY, 0),
+                Err(Errno(abi::errno::EACCES))
+            );
+            let no_root = sys::setuid(0) == Err(Errno(abi::errno::EPERM));
+            process::exit(if denied && passwd && no_root { 0 } else { 1 });
+        }
+        pid => {
+            let st = err(process::wait(pid), "wait")?;
+            err(fs::remove_file(&p), "unlink")?;
+            check(st == 0, "unprivileged access denied")
+        }
+    }
+}
+
+fn time_and_sleep() -> Result<(), String> {
+    let t0 = ulib::time::uptime_ms();
+    err(ulib::time::sleep_ms(100), "sleep")?;
+    let dt = ulib::time::uptime_ms() - t0;
+    check(
+        (100..3000).contains(&dt),
+        &format!("sleep duration {dt} ms"),
+    )?;
+    check(ulib::time::now() > 1_600_000_000, "wall clock is set")
+}
+
+fn stress_processes() -> Result<(), String> {
+    let before = err(sys::sysinfo(), "sysinfo")?.freeram;
+    for _ in 0..5 {
+        let mut pids = Vec::new();
+        for _ in 0..20 {
+            pids.push(err(process::spawn("/bin/true", &["true"]), "spawn")?);
+        }
+        for p in pids {
+            check(err(process::wait(p), "wait")? == 0, "child status")?;
+        }
+    }
+    let after = err(sys::sysinfo(), "sysinfo")?.freeram;
+    check(after + 64 * 1024 >= before, "memory returned")
+}
+
+fn stress_files() -> Result<(), String> {
+    let d = format!("{DIR}/churn");
+    err(fs::mkdir(&d, 0o755), "mkdir")?;
+    let block = vec![0x33u8; 3000];
+    for round in 0..3 {
+        for i in 0..40 {
+            err(
+                fs::write(&format!("{d}/{i}"), &block[..(i * 70 + round) % 3000]),
+                "write",
+            )?;
+        }
+        for i in 0..40 {
+            let n = err(fs::read(&format!("{d}/{i}")), "read")?.len();
+            check(n == (i * 70 + round) % 3000, "size")?;
+            err(fs::remove_file(&format!("{d}/{i}")), "remove")?;
+        }
+    }
+    err(fs::remove_dir(&d), "rmdir")
+}
+
+const TESTS: &[Test] = &[
+    ("files", files),
+    ("directories", directories),
+    ("pipes", pipes),
+    ("broken_pipe", broken_pipe),
+    ("signal_handlers", signal_handlers),
+    ("segfault_kills_child", segfault_kills_child),
+    ("memory_mapping", memory_mapping),
+    ("permissions", permissions),
+    ("time_and_sleep", time_and_sleep),
+    ("stress_processes", stress_processes),
+    ("stress_files", stress_files),
+];
+
+#[no_mangle]
+pub fn main() -> i32 {
+    let _ = process::run("rm", &["rm", "-rf", DIR]);
+    if let Err(e) = fs::mkdir(DIR, 0o755) {
+        eprintln!("selftest: {DIR}: {e}");
+        return 1;
+    }
+    let mut failed = 0;
+    for (name, f) in TESTS {
+        match f() {
+            Ok(()) => println!("selftest: {name:<22} ok"),
+            Err(e) => {
+                println!("selftest: {name:<22} FAILED ({e})");
+                failed += 1;
+            }
+        }
+    }
+    let _ = process::run("rm", &["rm", "-rf", DIR]);
+    if failed == 0 {
+        println!("selftest: all {} tests passed", TESTS.len());
+        0
+    } else {
+        println!("selftest: {failed} of {} tests FAILED", TESTS.len());
+        1
+    }
+}

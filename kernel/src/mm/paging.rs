@@ -15,6 +15,7 @@ pub const PTE_A: usize = 1 << 6;
 pub const PTE_D: usize = 1 << 7;
 /// Software bit (RSW): page is shared copy-on-write.
 pub const PTE_COW: usize = 1 << 8;
+#[cfg_attr(not(feature = "ktest"), allow(dead_code))]
 const FLAGS_MASK: usize = 0x3ff;
 
 /// Root-table index of the first kernel entry (0xC000_0000 >> 22).
@@ -70,10 +71,6 @@ impl PageTable {
         Some(PageTable { root })
     }
 
-    pub fn root(&self) -> usize {
-        self.root
-    }
-
     pub fn satp(&self) -> usize {
         (1 << 31) | (self.root >> 12)
     }
@@ -127,6 +124,7 @@ impl PageTable {
     }
 
     /// Translates `va` to (physical address, PTE flags).
+    #[cfg_attr(not(feature = "ktest"), allow(dead_code))]
     pub fn translate(&self, va: usize) -> Option<(usize, usize)> {
         let e = table(self.root)[vpn1(va)];
         if e & PTE_V == 0 {
@@ -187,6 +185,7 @@ pub fn activate_kernel() {
     arch::flush_tlb();
 }
 
+#[cfg_attr(not(feature = "ktest"), allow(dead_code))]
 pub fn kernel_translate(va: usize) -> Option<(usize, usize)> {
     PageTable {
         root: kernel_root(),

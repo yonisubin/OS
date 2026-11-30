@@ -64,6 +64,8 @@ fn call(n: usize, a: [usize; 6], tf: &mut TrapFrame) -> KResult<Ret> {
         nr::NEWFSTATAT => v(fs::fstatat(a[0] as i32, a[1], a[2], a[3] as u32)),
         nr::GETDENTS64 => v(fs::getdents64(a[0] as i32, a[1], a[2])),
         nr::MKDIRAT => v(fs::mkdirat(a[0] as i32, a[1], a[2] as u32)),
+        nr::MKNODAT => v(fs::mknodat(a[0] as i32, a[1], a[2] as u32, a[3] as u32)),
+        nr::STATFS => v(fs::statfs(a[0], a[1])),
         nr::UNLINKAT => v(fs::unlinkat(a[0] as i32, a[1], a[2] as u32)),
         nr::LINKAT => v(fs::linkat(a[0] as i32, a[1], a[2] as i32, a[3])),
         nr::SYMLINKAT => v(fs::symlinkat(a[0], a[1] as i32, a[2])),

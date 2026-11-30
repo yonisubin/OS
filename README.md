@@ -1,16 +1,38 @@
 # Rux32
 
-A UNIX-like operating system for 32-bit RISC-V, written in Rust.
+A UNIX-like operating system for 32-bit RISC-V, written entirely in Rust.
 
-- **Kernel:** monolithic, runs in S-mode on top of OpenSBI, targets the QEMU `virt` board (RV32IMAC, Sv32 paging).
-- **Toolchain:** stable `rustc`/LLVM (`riscv32imac-unknown-none-elf`) today. The project's own Rust-subset compiler, `rxc`, comes in a later milestone.
-- **Status:** boots to an interactive shell with job control. Processes, a VFS (tmpfs, /proc, /dev), pipes, signals and about 45 utilities work (milestones M0–M9). See [docs/PLAN.md](docs/PLAN.md) for the full plan, specs and milestones.
+```
+root@rux32:~$ ls /bin | wc -l
+      53
+root@rux32:~$ seq 1 5 | sort -r | tr '\n' ' '
+5 4 3 2 1
+root@rux32:~$ sleep 100 &
+[1] 12
+root@rux32:~$ ps
+  PID  PPID  PGID S  TIME CMD
+    1     0     1 S  0:00 init
+    2     1     2 S  0:00 sh
+   12     2    12 S  0:00 sleep
+   13     2    13 R  0:00 ps
+```
+
+- **Kernel:**
+  - A monolithic kernel running in S-mode under OpenSBI, with Sv32 paging (higher-half kernel), a buddy frame allocator and heap.
+  - Preemptive scheduling with `fork` (copy-on-write), `exec` and `wait`, plus signals, process groups, sessions and job control.
+  - A VFS with ext2 on a virtio disk, tmpfs, /proc and /dev, plus pipes and a terminal line discipline.
+  - About 65 Linux-numbered system calls.
+- **Userland:**
+  - `init`, a shell with pipes, redirections, control flow, `$(...)`, globbing and jobs, and about 50 utilities.
+  - All of it is built on the `ulib` runtime, with no libc.
+- **Toolchain:** stable `rustc`/LLVM targeting `riscv32imac-unknown-none-elf`. The project's own compiler, `rxc`, comes in a later milestone (see the plan).
+- **Status:** milestones M0–M10 are done. See [docs/PLAN.md](docs/PLAN.md) for the plan and the remaining milestones (browser/mobile version, installers, own compiler).
 
 ## Quick start
 
 Requirements:
-- [rustup](https://rustup.rs). The pinned toolchain and RISC-V target install automatically on first build.
-- QEMU with RISC-V support and a 32-bit OpenSBI firmware.
+- [rustup](https://rustup.rs). The pinned toolchain installs itself on the first build.
+- QEMU with RISC-V support, plus a 32-bit OpenSBI firmware.
 
 | OS | Install |
 |---|---|
@@ -18,22 +40,47 @@ Requirements:
 | Fedora | `sudo dnf install qemu-system-riscv opensbi` |
 | macOS | `brew install qemu` |
 
-Then:
-
 ```sh
-cargo xtask run      # build and boot in QEMU (quit with Ctrl-A, X)
-cargo xtask test     # host unit tests + headless QEMU boot test
-cargo xtask build    # build only; kernel ELF in target/riscv32imac-unknown-none-elf/
+cargo xtask run          # build everything and boot (quit QEMU with Ctrl-A, X)
+cargo xtask run --fresh  # start from a new disk image
+cargo xtask run --ram    # no disk: root file system in RAM
+cargo xtask test         # all tests (host, in-kernel, boot self-tests, shell scenarios)
+cargo xtask image        # (re)create target/rux32/disk.img
 ```
 
-If QEMU reports it cannot find the RISC-V BIOS, point Rux32 at a 32-bit OpenSBI build:
-`RUX32_BIOS=/path/to/fw_dynamic.bin cargo xtask run`.
+Files you create under `/root` persist in `target/rux32/disk.img`. You can inspect the image on the host with `cargo run -p mkfs-rux -- ls target/rux32/disk.img /root`.
 
-One-line installers, Docker images and a version that runs in the browser (including on phones) are planned in milestones W1–W3.
+If QEMU cannot find the RISC-V BIOS, point Rux32 at a 32-bit OpenSBI build with `RUX32_BIOS=/path/to/fw_dynamic.bin cargo xtask run`.
+
+## Trying things in the shell
+
+```sh
+help                       # shell syntax
+ls -l /bin; cat /etc/motd
+for i in 1 2 3; do echo $((i * i)); done
+sleep 30                   # then Ctrl-Z, `jobs`, `fg`, Ctrl-C
+su user -c 'touch /etc/x'  # permission denied
+df; free; uptime; ps; mount
+selftest                   # run the in-guest test suite
+poweroff
+```
+
+## Repository layout
+
+| Path | Contents |
+|---|---|
+| `kernel/` | The kernel |
+| `crates/` | `no_std` libraries shared by the kernel, user space and host tools: `abi`, `elf`, `fdt`, `buddy`, `ext2` |
+| `user/ulib`, `user/apps` | User runtime library and programs |
+| `user/rootfs/` | Files copied into the root file system (`/etc/...`) |
+| `tools/mkfs-rux/` | Host tool that creates and reads ext2 images |
+| `xtask/` | Build, run and test orchestration |
+| `tests/scenarios/` | Scripted shell sessions run by `cargo xtask test` |
+| `docs/` | Plan, architecture, ABI and system calls |
 
 ## Documentation
 
 - [docs/PLAN.md](docs/PLAN.md): goals, specs, milestones
-- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): kernel design
-- [docs/ABI.md](docs/ABI.md): boot, process and calling conventions
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): how the kernel works
+- [docs/ABI.md](docs/ABI.md): boot, process, memory and structure conventions
 - [docs/SYSCALLS.md](docs/SYSCALLS.md): system call table

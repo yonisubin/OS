@@ -42,6 +42,7 @@ pub fn spawn_kernel_thread(name: &str, f: impl FnOnce() + Send + 'static) -> Arc
 
 /// Waits until the child `pid` has exited, reaps it and returns its exit
 /// code (kernel-internal helper).
+#[cfg_attr(not(feature = "ktest"), allow(dead_code))]
 pub fn wait_child(pid: task::Pid) -> Option<i32> {
     loop {
         match process::wait(pid as i32, 0) {

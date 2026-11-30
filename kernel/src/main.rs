@@ -2,8 +2,8 @@
 
 #![no_std]
 #![no_main]
-// Many interfaces are introduced ahead of their first user; revisit at M10.
-#![allow(dead_code)]
+// The ktest kernel never starts user space.
+#![cfg_attr(feature = "ktest", allow(dead_code))]
 
 extern crate alloc;
 
@@ -80,7 +80,7 @@ pub extern "C" fn kmain(hart_id: usize, dtb: usize) -> ! {
         mm::RAM_PBASE
     );
     mm::init((ram_base, ram_end), &[(dtb, dtb + fdt.total_size())]);
-    println!(
+    kinfo!(
         "memory : {} MiB, {} KiB free after kernel",
         (ram_end - ram_base) >> 20,
         mm::frame::free_frames() * 4
@@ -91,30 +91,37 @@ pub extern "C" fn kmain(hart_id: usize, dtb: usize) -> ! {
             let va = mm::paging::map_mmio(base as usize, size as usize);
             // SAFETY: the DTB describes an NS16550A at `base`, now mapped.
             unsafe { console::use_uart(va) };
-            println!("console: ns16550a at {base:#x} (mapped at {va:#x})");
+            kinfo!("console: ns16550a at {base:#x} (mapped at {va:#x})");
         }
     }
 
     let (kstart, kend) = rv::kernel_range();
-    println!("kernel : {kstart:#010x}..{kend:#010x}");
-    println!("dtb    : {dtb:#010x} ({} bytes)", fdt.total_size());
-    println!("cmdline: {}", fdt.bootargs().unwrap_or(""));
+    kinfo!("kernel : {kstart:#010x}..{kend:#010x}");
+    kinfo!("dtb    : {dtb:#010x} ({} bytes)", fdt.total_size());
+    console::QUIET.store(
+        fdt.bootargs()
+            .unwrap_or("")
+            .split_whitespace()
+            .any(|a| a == "quiet"),
+        core::sync::atomic::Ordering::Relaxed,
+    );
+    kinfo!("cmdline: {}", fdt.bootargs().unwrap_or(""));
     *BOOTARGS.lock() = Some(String::from(fdt.bootargs().unwrap_or("")));
-    println!("initrd : {} KiB", initrd::size() / 1024);
+    kinfo!("initrd : {} KiB", initrd::size() / 1024);
     match sbi::spec_version() {
-        Some((major, minor)) => println!("sbi    : v{major}.{minor}"),
-        None => println!("sbi    : legacy"),
+        Some((major, minor)) => kinfo!("sbi    : v{major}.{minor}"),
+        None => kinfo!("sbi    : legacy"),
     }
     for node in fdt.nodes() {
         let Some(compat) = node.prop_str("compatible") else {
             continue;
         };
         if let (Some((addr, size)), 2) = (node.reg().next(), node.depth()) {
-            print!("device : {:<28} {addr:#010x} +{size:#x}", compat);
-            if let Some(irq) = node.interrupt() {
-                print!(" irq {irq}");
-            }
-            println!();
+            let irq = node
+                .interrupt()
+                .map(|i| alloc::format!(" irq {i}"))
+                .unwrap_or_default();
+            kinfo!("device : {:<28} {addr:#010x} +{size:#x}{irq}", compat);
         }
     }
 
@@ -145,7 +152,7 @@ pub extern "C" fn kmain(hart_id: usize, dtb: usize) -> ! {
         let va = mm::paging::map_mmio(base as usize, size as usize);
         // SAFETY: the DTB describes a virtio-mmio device there, now mapped.
         if let Some(disk) = unsafe { drivers::virtio::blk::VirtioBlk::probe(va) } {
-            println!(
+            kinfo!(
                 "disk   : virtio-blk at {base:#x}, {} MiB",
                 (disk.capacity * 512) >> 20
             );
@@ -173,7 +180,7 @@ pub extern "C" fn kmain(hart_id: usize, dtb: usize) -> ! {
 /// becomes the first user process (pid 1).
 fn kinit() {
     timer::sleep_ticks(5);
-    println!(
+    kinfo!(
         "timer  : {} ticks at {} Hz, uptime {} ms, {} context switches",
         timer::ticks(),
         timer::HZ,
@@ -196,9 +203,9 @@ fn start_userspace() -> ! {
     let ram_only = bootargs().split_whitespace().any(|a| a == "root=initrd");
     if ram_only || !fs::try_disk_root() {
         fs::init_ramfs_root();
-        println!("root   : initramfs");
+        kinfo!("root   : initramfs");
     } else {
-        println!("root   : /dev/vda (ext2)");
+        kinfo!("root   : /dev/vda (ext2)");
     }
     println!("{BOOT_OK_MARKER}");
 

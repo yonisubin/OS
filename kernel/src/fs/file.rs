@@ -169,11 +169,4 @@ impl FdTable {
     pub fn clear(&mut self) {
         self.fds.clear();
     }
-
-    pub fn open_fds(&self) -> impl Iterator<Item = (i32, &Arc<File>)> {
-        self.fds
-            .iter()
-            .enumerate()
-            .filter_map(|(i, e)| e.as_ref().map(|(f, _)| (i as i32, f)))
-    }
 }

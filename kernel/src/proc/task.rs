@@ -42,11 +42,9 @@ impl KernelStack {
             base: phys_to_virt(pa),
         })
     }
+
     pub fn top(&self) -> usize {
         self.base + KSTACK_SIZE
-    }
-    pub fn bottom(&self) -> usize {
-        self.base
     }
 }
 

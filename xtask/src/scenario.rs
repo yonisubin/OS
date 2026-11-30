@@ -21,6 +21,7 @@ const PROMPT: &str = "$ ";
 const STEP_TIMEOUT: Duration = Duration::from_secs(20);
 
 struct Console {
+    child: std::process::Child,
     out: Arc<Mutex<Vec<u8>>>,
     stdin: std::process::ChildStdin,
     /// Output offset where the current command's output starts.
@@ -93,6 +94,10 @@ impl Console {
     }
 
     fn dump_and_fail(&self, msg: &str) -> ! {
+        // Never leave QEMU running (it would keep the disk image locked).
+        let _ = std::process::Command::new("kill")
+            .arg(self.child.id().to_string())
+            .status();
         let log = root().join("target").join("serial.log");
         let _ = std::fs::write(&log, self.text());
         let tail: Vec<String> = self
@@ -145,9 +150,11 @@ pub fn run_all_with(kernel: &Path, disk: Option<&Path>, dir: &Path) {
             o2.lock().unwrap().extend_from_slice(&buf[..n]);
         }
     });
+    let stdin = child.stdin.take().unwrap();
     let mut con = Console {
+        child,
         out,
-        stdin: child.stdin.take().unwrap(),
+        stdin,
         mark: 0,
     };
     con.wait_prompt("boot");
@@ -197,7 +204,7 @@ pub fn run_all_with(kernel: &Path, disk: Option<&Path>, dir: &Path) {
         println!("scenario {name}: ok ({steps} commands)");
         total += 1;
     }
-    let _ = child.kill();
-    let _ = child.wait();
+    let _ = con.child.kill();
+    let _ = con.child.wait();
     println!("{total} scenario files passed");
 }
