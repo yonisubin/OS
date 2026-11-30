@@ -5,14 +5,10 @@ on:
   pull_request:
 
 jobs:
-  test:
+  lint:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - name: Install QEMU and OpenSBI
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y qemu-system-misc opensbi
       - name: Install Rust (version pinned by rust-toolchain.toml)
         run: rustup show
       - name: Format
@@ -23,7 +19,43 @@ jobs:
         run: cargo clippy --package kernel --target riscv32imac-unknown-none-elf --features ktest -- -D warnings
       - name: Clippy (user space)
         run: cargo clippy --package ulib --package apps --target riscv32imac-unknown-none-elf -- -D warnings
-      - name: Clippy (host tools)
+      - name: Clippy (host tools and emulator)
         run: cargo clippy --workspace --exclude kernel --exclude ulib --exclude apps --all-targets -- -D warnings
-      - name: Test (host tests + QEMU boot test)
+
+  test-qemu:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install QEMU, OpenSBI and e2fsprogs
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y qemu-system-misc opensbi e2fsprogs
+      - name: Install Rust (version pinned by rust-toolchain.toml)
+        run: rustup show
+      - name: Test on QEMU (host tests, ktest, boot self-tests, scenarios)
         run: cargo xtask test
+      - name: Upload serial log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: serial-log-qemu
+          path: target/serial.log
+
+  test-emu:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install e2fsprogs
+        run: sudo apt-get update && sudo apt-get install -y e2fsprogs
+      - name: Install Rust (version pinned by rust-toolchain.toml)
+        run: rustup show
+      - name: Test on rux-emu (no QEMU needed)
+        run: cargo xtask test --emu
+        env:
+          RUX32_STEP_TIMEOUT: "90"
+      - name: Upload serial log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: serial-log-emu
+          path: target/serial.log

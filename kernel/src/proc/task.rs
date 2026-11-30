@@ -102,8 +102,10 @@ unsafe impl Send for Task {}
 
 static NEXT_PID: AtomicU32 = AtomicU32::new(1);
 
-/// All live tasks by pid.
-pub static TASKS: SpinLock<BTreeMap<Pid, Weak<Task>>> = SpinLock::new(BTreeMap::new());
+/// All tasks by pid. This table owns every task until it is reaped
+/// (`wait4`), so a sleeping task never disappears even if nothing else
+/// refers to it.
+pub static TASKS: SpinLock<BTreeMap<Pid, Arc<Task>>> = SpinLock::new(BTreeMap::new());
 
 impl Task {
     /// Creates a task that will start in `entry(arg)` on its own kernel stack.
@@ -148,7 +150,7 @@ impl Task {
             fs: SpinLock::new(crate::fs::FsContext::default()),
             signals: SpinLock::new(super::signal::SignalState::default()),
         });
-        TASKS.lock().insert(pid, Arc::downgrade(&task));
+        TASKS.lock().insert(pid, task.clone());
         Some(task)
     }
 
@@ -179,18 +181,12 @@ impl Task {
     }
 }
 
-impl Drop for Task {
-    fn drop(&mut self) {
-        TASKS.lock().remove(&self.pid);
-    }
-}
-
 /// Looks up a live task.
 pub fn find(pid: Pid) -> Option<Arc<Task>> {
-    TASKS.lock().get(&pid).and_then(|w| w.upgrade())
+    TASKS.lock().get(&pid).cloned()
 }
 
 /// Snapshot of all live tasks.
 pub fn all() -> Vec<Arc<Task>> {
-    TASKS.lock().values().filter_map(|w| w.upgrade()).collect()
+    TASKS.lock().values().cloned().collect()
 }

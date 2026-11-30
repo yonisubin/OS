@@ -125,6 +125,8 @@ pub fn wait(pid: i32, options: u32) -> KResult<Option<(Pid, i32)>> {
                     let (u, s) = (ci.utime + ci.cutime, ci.stime + ci.cstime);
                     drop(ci);
                     inner.children.remove(i);
+                    // Reaped: drop the task table's reference.
+                    task::TASKS.lock().remove(&c.pid);
                     inner.cutime += u;
                     inner.cstime += s;
                     result = Ok(Some((c.pid, status)));

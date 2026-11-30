@@ -19,6 +19,10 @@
 < two
 > yes | head -n 3 | wc -l
 < 3
+# The writer killed by SIGPIPE must be reaped, not left as a zombie.
+> ps
+!< yes
+= prompt
 > echo abc | tee /tmp/t | tr a-z A-Z
 < ABC
 > cat /tmp/t

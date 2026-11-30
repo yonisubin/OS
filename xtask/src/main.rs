@@ -22,11 +22,13 @@ Usage: cargo xtask <command> [options]
 
 Commands:
   build       Build user programs, the initrd and the kernel  [--release]
-  run         Build and boot in QEMU from target/rux32/disk.img (created
-              when missing or out of date)    [--release] [--gdb] [--fresh] [--ram]
+  run         Build and boot from target/rux32/disk.img (created when missing
+              or out of date)          [--release] [--gdb] [--fresh] [--ram] [--emu]
   image       (Re)create target/rux32/disk.img
   test        Host tests, in-kernel tests, boot self-tests and
-              shell scenarios                                  [--release]
+              shell scenarios                          [--release] [--emu]
+
+  --emu       Use the built-in emulator (rux-emu) instead of QEMU
   scenarios   Run only the shell scenarios (RUX32_SCENARIO=name to filter)
   addr2line <addr>...  Map kernel addresses to function names
   help        Show this message
@@ -34,6 +36,7 @@ Commands:
 Inside QEMU, press Ctrl-A then X to quit.";
 
 pub struct Opts {
+    pub emu: bool,
     pub release: bool,
     pub gdb: bool,
     pub fresh: bool,
@@ -47,6 +50,7 @@ fn main() {
     let mut args = env::args().skip(1);
     let cmd = args.next().unwrap_or_else(|| "help".into());
     let mut opts = Opts {
+        emu: false,
         release: false,
         gdb: false,
         fresh: false,
@@ -59,6 +63,7 @@ fn main() {
             "--gdb" => opts.gdb = true,
             "--fresh" => opts.fresh = true,
             "--ram" => opts.ram = true,
+            "--emu" => opts.emu = true,
             other if other.starts_with("--") => {
                 fail(&format!("unknown option `{other}`\n\n{USAGE}"))
             }
@@ -79,6 +84,9 @@ fn main() {
         }
         "test" => test(&opts),
         "scenarios" => {
+            if opts.emu {
+                use_emu();
+            }
             let (kernel, files) = build_all_files(&opts);
             let img = out_dir().join("test-disk.img");
             make_image(&img, &files);
@@ -331,7 +339,41 @@ pub struct Machine<'a> {
     pub append: &'a str,
 }
 
+static USE_EMU: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Builds the rux-emu emulator and selects it instead of QEMU.
+fn use_emu() {
+    check(
+        cargo()
+            .args(["build", "--package", "rux-emu", "--release"])
+            .status(),
+        "rux-emu build",
+    );
+    USE_EMU.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Command that boots a machine: QEMU, or rux-emu after `use_emu()`.
 pub fn qemu(m: &Machine) -> Command {
+    if USE_EMU.load(std::sync::atomic::Ordering::Relaxed) {
+        let exe = if cfg!(windows) {
+            "rux-emu.exe"
+        } else {
+            "rux-emu"
+        };
+        let mut c = Command::new(root().join("target/release").join(exe));
+        if let Some(d) = m.disk {
+            c.arg("--disk").arg(d);
+        }
+        if !m.append.is_empty() {
+            c.args(["--append", m.append]);
+        }
+        c.arg(m.kernel);
+        return c;
+    }
+    qemu_command(m)
+}
+
+fn qemu_command(m: &Machine) -> Command {
     let mut c = Command::new("qemu-system-riscv32");
     c.args(["-machine", "virt", "-m", "128M", "-smp", "1"])
         .args(["-bios", &bios()])
@@ -350,6 +392,9 @@ pub fn qemu(m: &Machine) -> Command {
 }
 
 fn run(opts: &Opts) {
+    if opts.emu {
+        use_emu();
+    }
     let (kernel, files) = build_all_files(opts);
     let img = out_dir().join("disk.img");
     let stale = match (
@@ -379,6 +424,9 @@ fn run(opts: &Opts) {
 // Testing
 
 fn test(opts: &Opts) {
+    if opts.emu {
+        use_emu();
+    }
     println!("==> host unit tests");
     check(
         cargo()

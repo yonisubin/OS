@@ -7,6 +7,7 @@
 //!   `!< text`      fail if `text` appeared since the last command (checked at
 //!                  the next prompt)
 //!   `^C` / `^Z` / `^D`  send a control character
+//!   `~ secs`       pause (e.g. to let a job start before sending ^C)
 //!   `= prompt`     wait for the shell prompt
 
 use crate::{fail, qemu, root, Machine};
@@ -18,7 +19,14 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 const PROMPT: &str = "$ ";
-const STEP_TIMEOUT: Duration = Duration::from_secs(20);
+/// Per-step timeout; RUX32_STEP_TIMEOUT (seconds) overrides it.
+fn step_timeout() -> Duration {
+    let secs = std::env::var("RUX32_STEP_TIMEOUT")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(30);
+    Duration::from_secs(secs)
+}
 
 struct Console {
     child: std::process::Child,
@@ -40,7 +48,7 @@ impl Console {
 
     fn wait_for(&self, what: &str, ctx: &str) {
         let start = Instant::now();
-        while start.elapsed() < STEP_TIMEOUT {
+        while start.elapsed() < step_timeout() {
             if self.since_mark().contains(what) {
                 return;
             }
@@ -55,7 +63,7 @@ impl Console {
     fn wait_prompt(&mut self, ctx: &str) {
         // The prompt must appear after the mark and be the last output.
         let start = Instant::now();
-        while start.elapsed() < STEP_TIMEOUT {
+        while start.elapsed() < step_timeout() {
             let s = self.since_mark();
             if s.ends_with(PROMPT) {
                 return;
@@ -78,7 +86,7 @@ impl Console {
     /// expectations only match the command's own output.
     fn skip_echo(&mut self, ctx: &str) {
         let start = Instant::now();
-        while start.elapsed() < STEP_TIMEOUT {
+        while start.elapsed() < step_timeout() {
             let all = self.out.lock().unwrap();
             if let Some(i) = all[self.mark.min(all.len())..]
                 .iter()
@@ -193,6 +201,9 @@ pub fn run_all_with(kernel: &Path, disk: Option<&Path>, dir: &Path) {
                         con.dump_and_fail(&format!("{ctx}: unexpected output {f:?}"));
                     }
                 }
+            } else if let Some(secs) = line.strip_prefix("~ ") {
+                let s: f64 = secs.trim().parse().unwrap_or(1.0);
+                thread::sleep(Duration::from_secs_f64(s));
             } else if let Some(c) = line.strip_prefix('^') {
                 let b = c.as_bytes()[0] & 0x1f;
                 con.send(&[b]);

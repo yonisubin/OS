@@ -1,0 +1,9 @@
+[package]
+name = "rux-emu"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Run Rux32 without QEMU: command-line front end of the rux-emu emulator"
+
+[dependencies]
+rux-emu-core = { path = "../core" }

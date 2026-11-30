@@ -1,0 +1,195 @@
+//! rux-emu: boot Rux32 in the built-in RV32 emulator.
+//!
+//!   rux-emu [--disk disk.img] [--append "args"] [--mem MiB] kernel.elf
+//!
+//! The console is the terminal (raw mode when interactive). Quit with
+//! Ctrl-A then X. Disk writes are saved back to the image file.
+
+use rux_emu_core::{Config, Machine, RunState};
+use std::io::{IsTerminal, Read, Write};
+use std::sync::mpsc;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+fn usage() -> ! {
+    eprintln!("usage: rux-emu [--disk disk.img] [--append \"args\"] [--mem MiB] kernel.elf");
+    std::process::exit(2);
+}
+
+struct RawTerminal(bool);
+
+impl RawTerminal {
+    fn enable() -> RawTerminal {
+        let tty = std::io::stdin().is_terminal();
+        if tty {
+            let _ = std::process::Command::new("stty")
+                .args(["raw", "-echo"])
+                .stdin(std::process::Stdio::inherit())
+                .status();
+        }
+        RawTerminal(tty)
+    }
+}
+
+impl Drop for RawTerminal {
+    fn drop(&mut self) {
+        if self.0 {
+            let _ = std::process::Command::new("stty")
+                .arg("sane")
+                .stdin(std::process::Stdio::inherit())
+                .status();
+        }
+    }
+}
+
+fn main() {
+    let mut args = std::env::args().skip(1);
+    let mut disk_path = None;
+    let mut append = String::new();
+    let mut mem = 128u32;
+    let mut kernel_path = None;
+    while let Some(a) = args.next() {
+        match a.as_str() {
+            "--disk" => disk_path = Some(args.next().unwrap_or_else(|| usage())),
+            "--append" => append = args.next().unwrap_or_else(|| usage()),
+            "--mem" => {
+                mem = args
+                    .next()
+                    .and_then(|m| m.parse().ok())
+                    .unwrap_or_else(|| usage())
+            }
+            "-h" | "--help" => usage(),
+            _ if kernel_path.is_none() => kernel_path = Some(a),
+            _ => usage(),
+        }
+    }
+    let kernel_path = kernel_path.unwrap_or_else(|| usage());
+    let kernel = std::fs::read(&kernel_path).unwrap_or_else(|e| {
+        eprintln!("rux-emu: {kernel_path}: {e}");
+        std::process::exit(1)
+    });
+    let mut disk = disk_path.as_ref().map(|p| {
+        std::fs::read(p).unwrap_or_else(|e| {
+            eprintln!("rux-emu: {p}: {e}");
+            std::process::exit(1)
+        })
+    });
+
+    // Keyboard input thread.
+    let (tx, rx) = mpsc::channel::<Vec<u8>>();
+    std::thread::spawn(move || {
+        let mut stdin = std::io::stdin();
+        let mut buf = [0u8; 256];
+        loop {
+            match stdin.read(&mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    if tx.send(buf[..n].to_vec()).is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+    });
+
+    let raw = RawTerminal::enable();
+    let start = Instant::now();
+    let mut out = std::io::stdout();
+    let mut ctrl_a = false;
+    'boot: loop {
+        let cfg = Config {
+            kernel: kernel.clone(),
+            disk: disk.clone(),
+            bootargs: append.clone(),
+            ram_mb: mem,
+        };
+        let mut m = Machine::new(&cfg).unwrap_or_else(|e| {
+            drop(RawTerminal(false));
+            eprintln!("rux-emu: cannot load kernel: {e:?}");
+            std::process::exit(1)
+        });
+        let save = |m: &mut Machine| {
+            if let Some(p) = &disk_path {
+                let dirty = m.take_dirty_sectors();
+                if dirty.is_empty() {
+                    return;
+                }
+                if let Ok(mut f) = std::fs::OpenOptions::new().write(true).open(p) {
+                    use std::io::Seek;
+                    for s in dirty {
+                        let o = s as usize * 512;
+                        let _ = f.seek(std::io::SeekFrom::Start(o as u64));
+                        let _ = f.write_all(&m.disk()[o..o + 512]);
+                    }
+                }
+            }
+        };
+        loop {
+            // Input.
+            let mut wait = Duration::ZERO;
+            loop {
+                let msg = if wait.is_zero() {
+                    rx.try_recv().ok()
+                } else {
+                    rx.recv_timeout(wait).ok()
+                };
+                let Some(bytes) = msg else { break };
+                wait = Duration::ZERO;
+                let mut fwd = Vec::new();
+                for &b in &bytes {
+                    if ctrl_a {
+                        ctrl_a = false;
+                        if b == b'x' || b == b'X' {
+                            save(&mut m);
+                            drop(raw);
+                            println!("\r\nrux-emu: terminated");
+                            return;
+                        }
+                        fwd.push(1);
+                    }
+                    if b == 1 && raw.0 {
+                        ctrl_a = true;
+                    } else {
+                        fwd.push(b);
+                    }
+                }
+                m.push_input(&fwd);
+            }
+            let mono = start.elapsed().as_nanos() as u64;
+            let real = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_nanos() as u64)
+                .unwrap_or(0);
+            let state = m.run(200_000, mono, real);
+            let o = m.take_output();
+            if !o.is_empty() {
+                let _ = out.write_all(&o);
+                let _ = out.flush();
+            }
+            // Write disk changes back promptly so the image file is always
+            // up to date (cheap: only dirty sectors).
+            save(&mut m);
+            match state {
+                RunState::Running => {}
+                RunState::Idle { wake_at_ns } => {
+                    let now = start.elapsed().as_nanos() as u64;
+                    let d = Duration::from_nanos(wake_at_ns.saturating_sub(now).min(50_000_000));
+                    // Sleep until the next timer event or keyboard input.
+                    if let Ok(bytes) = rx.recv_timeout(d) {
+                        m.push_input(&bytes);
+                    }
+                }
+                RunState::PowerOff => {
+                    save(&mut m);
+                    break 'boot;
+                }
+                RunState::Reboot => {
+                    save(&mut m);
+                    if disk.is_some() {
+                        disk = Some(m.disk().to_vec());
+                    }
+                    continue 'boot;
+                }
+            }
+        }
+    }
+}

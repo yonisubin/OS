@@ -4,10 +4,12 @@ use super::SpinLock;
 use crate::arch::riscv32 as arch;
 use crate::proc::{sched, task::Task};
 use alloc::collections::VecDeque;
-use alloc::sync::Arc;
+use alloc::sync::Weak;
 
+/// Waiters are held weakly, so a task that was woken some other way (for
+/// example by a signal) and then exits is not kept alive by a stale entry.
 pub struct WaitQueue {
-    waiters: SpinLock<VecDeque<Arc<Task>>>,
+    waiters: SpinLock<VecDeque<Weak<Task>>>,
 }
 
 impl Default for WaitQueue {
@@ -33,7 +35,9 @@ impl WaitQueue {
                 arch::restore_interrupts(was);
                 return;
             }
-            self.waiters.lock().push_back(sched::current());
+            self.waiters
+                .lock()
+                .push_back(alloc::sync::Arc::downgrade(&sched::current()));
             sched::block_current();
             arch::restore_interrupts(was);
         }
@@ -62,15 +66,19 @@ impl WaitQueue {
 
     pub fn wake_all(&self) {
         let woken: VecDeque<_> = core::mem::take(&mut *self.waiters.lock());
-        for t in woken {
+        for t in woken.iter().filter_map(Weak::upgrade) {
             sched::wake(&t);
         }
     }
 
     pub fn wake_one(&self) {
-        let t = self.waiters.lock().pop_front();
-        if let Some(t) = t {
-            sched::wake(&t);
+        loop {
+            let w = self.waiters.lock().pop_front();
+            let Some(w) = w else { return };
+            if let Some(t) = w.upgrade() {
+                sched::wake(&t);
+                return;
+            }
         }
     }
 }

@@ -26,7 +26,8 @@ root@rux32:~$ ps
   - `init`, a shell with pipes, redirections, control flow, `$(...)`, globbing and jobs, and about 50 utilities.
   - All of it is built on the `ulib` runtime, with no libc.
 - **Toolchain:** stable `rustc`/LLVM targeting `riscv32imac-unknown-none-elf`. The project's own compiler, `rxc`, comes in a later milestone (see the plan).
-- **Status:** milestones M0–M10 are done. See [docs/PLAN.md](docs/PLAN.md) for the plan and the remaining milestones (browser/mobile version, installers, own compiler).
+- **Emulator:** `rux-emu`, a RISC-V emulator written in Rust that boots the same kernel. No QEMU needed, and it is the basis for the browser and mobile version.
+- **Status:** milestones M0–M10 and W2 are done. See [docs/PLAN.md](docs/PLAN.md) for the plan and the remaining milestones (browser/mobile version, installers, own compiler).
 
 ## Quick start
 
@@ -49,6 +50,8 @@ cargo xtask image        # (re)create target/rux32/disk.img
 ```
 
 Files you create under `/root` persist in `target/rux32/disk.img`. You can inspect the image on the host with `cargo run -p mkfs-rux -- ls target/rux32/disk.img /root`.
+
+No QEMU? Use the built-in emulator instead, with `cargo xtask run --emu` and `cargo xtask test --emu`. Inside it, quit with Ctrl-A, X.
 
 If QEMU cannot find the RISC-V BIOS, point Rux32 at a 32-bit OpenSBI build with `RUX32_BIOS=/path/to/fw_dynamic.bin cargo xtask run`.
 
@@ -74,6 +77,7 @@ poweroff
 | `user/ulib`, `user/apps` | User runtime library and programs |
 | `user/rootfs/` | Files copied into the root file system (`/etc/...`) |
 | `tools/mkfs-rux/` | Host tool that creates and reads ext2 images |
+| `emu/` | `rux-emu`: RV32 emulator (core library and CLI) |
 | `xtask/` | Build, run and test orchestration |
 | `tests/scenarios/` | Scripted shell sessions run by `cargo xtask test` |
 | `docs/` | Plan, architecture, ABI and system calls |

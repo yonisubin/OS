@@ -1,0 +1,9 @@
+[package]
+name = "rux-emu-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "RV32IMAC system emulator (CPU, Sv32 MMU, UART, PLIC, virtio-blk, RTC) for Rux32"
+
+[lib]
+name = "rux_emu_core"
