@@ -375,6 +375,21 @@ impl Inode for Tty {
     inode_any!();
 }
 
+/// Applies `tty.rows=N` and `tty.cols=N` boot arguments (the console's
+/// size cannot be detected over a serial line; front ends pass it).
+pub fn configure_from_bootargs(args: &str) {
+    let tty = console_tty();
+    let mut st = tty.state.lock();
+    for a in args.split_whitespace() {
+        if let Some(v) = a.strip_prefix("tty.rows=").and_then(|v| v.parse().ok()) {
+            st.winsize.rows = v;
+        }
+        if let Some(v) = a.strip_prefix("tty.cols=").and_then(|v| v.parse().ok()) {
+            st.winsize.cols = v;
+        }
+    }
+}
+
 /// UART receive interrupt: feed all available bytes to the console TTY.
 pub fn uart_interrupt() {
     let tty = console_tty();

@@ -1,0 +1,10 @@
+Hello from Rux32
+sum: 5
+cmd: sub
+literal $name
+no $expansion here
+tabs are stripped
+even two
+HERE STRING RUX32
+got: first
+got: second

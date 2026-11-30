@@ -1,0 +1,8 @@
+apple: starts with a
+banana: fruit
+cherry: fruit
+42: number
+a b: starts with a
+empty
+literal star
+paren pattern

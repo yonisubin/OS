@@ -4,6 +4,9 @@
 
 extern crate alloc;
 
+pub mod lineedit;
+pub mod shutil;
+
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -37,4 +40,22 @@ pub fn read_input(path: &str) -> ulib::SysResult<Vec<u8>> {
     } else {
         ulib::fs::read(path)
     }
+}
+
+/// Looks up a user name in /etc/passwd.
+pub fn user_name(uid: u32) -> Option<String> {
+    let text = ulib::fs::read_to_string("/etc/passwd").ok()?;
+    text.lines().find_map(|l| {
+        let f: Vec<&str> = l.split(':').collect();
+        (f.len() > 2 && f[2].parse() == Ok(uid)).then(|| String::from(f[0]))
+    })
+}
+
+/// Looks up a group name in /etc/group.
+pub fn group_name(gid: u32) -> Option<String> {
+    let text = ulib::fs::read_to_string("/etc/group").ok()?;
+    text.lines().find_map(|l| {
+        let f: Vec<&str> = l.split(':').collect();
+        (f.len() > 2 && f[2].parse() == Ok(gid)).then(|| String::from(f[0]))
+    })
 }

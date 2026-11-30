@@ -23,7 +23,7 @@ root@rux32:~$ ps
   - A VFS with ext2 on a virtio disk, tmpfs, /proc and /dev, plus pipes and a terminal line discipline.
   - About 65 Linux-numbered system calls.
 - **Userland:**
-  - `init`, a shell with pipes, redirections, control flow, `$(...)`, globbing and jobs, and about 50 utilities.
+  - `init`, a POSIX-style shell, and about 55 utilities. The shell has pipes, redirections, here-documents, `if`/`case`/loops, functions, aliases, traps, `$(...)`, globbing and job control. Its line editor has history, Ctrl-R search and Tab completion.
   - All of it is built on the `ulib` runtime, with no libc.
 - **Toolchains:**
   - The OS is built with stable `rustc`/LLVM (`riscv32imac-unknown-none-elf`).

@@ -179,7 +179,13 @@ pub fn run_all_with(kernel: &Path, disk: Option<&Path>, dir: &Path) {
             if line.is_empty() || line.starts_with('#') {
                 continue;
             }
-            if let Some(cmd) = line.strip_prefix("> ") {
+            if let Some(keys) = line.strip_prefix(">> ") {
+                // Raw key presses (with \\e \\r \\t \\xNN escapes), for
+                // testing the line editor. The echo is not skipped.
+                con.wait_prompt(&ctx);
+                con.send(&unescape_keys(keys));
+                steps += 1;
+            } else if let Some(cmd) = line.strip_prefix("> ") {
                 // No type-ahead: the previous command must have finished.
                 con.wait_prompt(&ctx);
                 for f in forbidden.drain(..) {
@@ -218,4 +224,32 @@ pub fn run_all_with(kernel: &Path, disk: Option<&Path>, dir: &Path) {
     let _ = con.child.kill();
     let _ = con.child.wait();
     println!("{total} scenario files passed");
+}
+
+/// Decodes `\e`, `\r`, `\n`, `\t`, `\\` and `\xNN` in a `>>` line.
+fn unescape_keys(s: &str) -> Vec<u8> {
+    let b = s.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'\\' && i + 1 < b.len() {
+            i += 1;
+            match b[i] {
+                b'e' => out.push(0x1b),
+                b'r' => out.push(b'\r'),
+                b'n' => out.push(b'\n'),
+                b't' => out.push(b'\t'),
+                b'x' if i + 2 < b.len() + 1 => {
+                    let h = std::str::from_utf8(&b[i + 1..(i + 3).min(b.len())]).unwrap_or("0");
+                    out.push(u8::from_str_radix(h, 16).unwrap_or(0));
+                    i += 2;
+                }
+                c => out.push(c),
+            }
+        } else {
+            out.push(b[i]);
+        }
+        i += 1;
+    }
+    out
 }

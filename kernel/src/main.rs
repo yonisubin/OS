@@ -208,6 +208,7 @@ fn start_userspace() -> ! {
         kinfo!("root   : /dev/vda (ext2)");
     }
     println!("{BOOT_OK_MARKER}");
+    tty::configure_from_bootargs(&bootargs());
 
     // Standard streams on the console (no controlling terminal for init).
     let flags = abi::fcntl::O_RDWR | abi::fcntl::O_NOCTTY;

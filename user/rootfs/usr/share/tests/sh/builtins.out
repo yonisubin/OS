@@ -1,0 +1,22 @@
+hi there
+hi is aliased to 'echo hi there'
+cd is a shell builtin
+n=42|   ab|cd   |00007|ff|x
+a
+b
+c
+pct % ab
+tab	here
+no-newline
+3 < 5
+root is a dir
+and works
+from-eval
+opt a 
+opt b value
+opt c 
+caught USR1
+after signal
+false is fine in ||
+still running
+bye
