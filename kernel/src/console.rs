@@ -71,3 +71,18 @@ macro_rules! println {
     () => (print!("\n"));
     ($($arg:tt)*) => (print!("{}\n", format_args!($($arg)*)));
 }
+
+/// Reads one byte from the console input, if available.
+pub fn getc() -> Option<u8> {
+    match &*CONSOLE.lock() {
+        Backend::Sbi => crate::sbi::console_getchar(),
+        Backend::Uart(u) => u.getc(),
+    }
+}
+
+/// Enables the UART receive interrupt (input then arrives via the PLIC).
+pub fn enable_rx_interrupt() {
+    if let Backend::Uart(u) = &*CONSOLE.lock() {
+        u.set_rx_interrupt(true);
+    }
+}

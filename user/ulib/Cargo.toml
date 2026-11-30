@@ -1,0 +1,9 @@
+[package]
+name = "ulib"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Rux32 user-space runtime: startup, syscalls, allocator, I/O"
+
+[dependencies]
+abi = { path = "../../crates/abi" }

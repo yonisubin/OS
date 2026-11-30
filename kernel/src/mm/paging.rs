@@ -159,7 +159,10 @@ impl PageTable {
 
     /// Frees the table frames of the user half (not the mapped pages) and
     /// the root. The address space must not be active.
-    pub fn destroy(self) {
+    pub fn destroy(&mut self) {
+        if self.root == 0 {
+            return;
+        }
         let root = table(self.root);
         for e in root[..KERNEL_ROOT_INDEX].iter_mut() {
             if *e & PTE_V != 0 && !is_leaf(*e) {
@@ -168,6 +171,7 @@ impl PageTable {
             *e = 0;
         }
         frame::free_page(self.root);
+        self.root = 0;
     }
 }
 

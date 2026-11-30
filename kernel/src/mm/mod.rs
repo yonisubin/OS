@@ -5,6 +5,7 @@
 //!   0xC000_0000..0xF000_0000  direct map of physical RAM (pa 0x8000_0000..)
 //!   0xF000_0000..0xFFC0_0000  MMIO window (4 MiB mappings, on demand)
 
+pub mod aspace;
 pub mod frame;
 pub mod heap;
 pub mod paging;

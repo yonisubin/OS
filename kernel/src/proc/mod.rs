@@ -1,14 +1,19 @@
-//! Tasks, scheduling and (from M4) processes.
+//! Tasks, scheduling and processes.
 
+pub mod exec;
+pub mod process;
 pub mod sched;
+pub mod signal;
 pub mod switch;
 pub mod task;
 
 use crate::arch::riscv32 as arch;
 use alloc::boxed::Box;
+use alloc::string::String;
 use alloc::sync::Arc;
-use task::{State, Task};
+use task::Task;
 
+pub use process::{exit, exit_with_status};
 pub use sched::{current, yield_now};
 
 type Thunk = Box<dyn FnOnce() + Send + 'static>;
@@ -35,43 +40,25 @@ pub fn spawn_kernel_thread(name: &str, f: impl FnOnce() + Send + 'static) -> Arc
     task
 }
 
-/// Terminates the current task with `code`.
-pub fn exit(code: i32) -> ! {
-    let task = current();
-    let parent = {
-        let mut inner = task.inner.lock();
-        inner.state = State::Zombie;
-        inner.exit_code = code;
-        inner.parent.as_ref().and_then(|p| p.upgrade())
-    };
-    if let Some(p) = parent {
-        p.child_wait.wake_all();
+/// Waits until the child `pid` has exited, reaps it and returns its exit
+/// code (kernel-internal helper).
+pub fn wait_child(pid: task::Pid) -> Option<i32> {
+    loop {
+        match process::wait(pid as i32, 0) {
+            Ok(Some((_, status))) => return Some(abi::wait::exit_status(status)),
+            Ok(None) => continue,
+            Err(_) => return None,
+        }
     }
-    drop(task);
-    sched::exit_current()
 }
 
-/// Waits until the child `pid` has exited, reaps it and returns its code.
-pub fn wait_child(pid: task::Pid) -> Option<i32> {
-    let me = current();
-    let mut code = None;
-    me.child_wait.wait_until(|| {
-        let mut inner = me.inner.lock();
-        let Some(i) = inner.children.iter().position(|c| c.pid == pid) else {
-            return true; // no such child
-        };
-        let child = inner.children[i].clone();
-        let ci = child.inner.lock();
-        if ci.state == State::Zombie {
-            code = Some(ci.exit_code);
-            drop(ci);
-            inner.children.remove(i);
-            true
-        } else {
-            false
-        }
-    });
-    code
+/// Turns the current kernel thread into a user process running `path`.
+pub fn exec_user(path: &str, argv: &[String], envp: &[String]) -> crate::error::KResult<()> {
+    exec::exec(path, argv, envp)?;
+    let tf = current().trap_frame();
+    arch::disable_interrupts();
+    // SAFETY: `exec` filled in the trap frame.
+    unsafe { switch::enter_trap_frame(tf) }
 }
 
 #[cfg(feature = "ktest")]

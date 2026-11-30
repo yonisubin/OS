@@ -1,0 +1,11 @@
+[package]
+name = "apps"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Rux32 user programs: init, shell, core utilities, tests"
+autobins = true
+
+[dependencies]
+ulib = { path = "../ulib" }
+abi = { path = "../../crates/abi" }

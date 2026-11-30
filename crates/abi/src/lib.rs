@@ -1,0 +1,516 @@
+//! The Rux32 kernel/user ABI, shared by the kernel and the user library.
+//!
+//! Numbers follow Linux `asm-generic` (see docs/SYSCALLS.md). Structure
+//! layouts are Rux32's own (32-bit friendly) and documented in docs/ABI.md.
+
+#![no_std]
+
+pub mod nr {
+    pub const GETCWD: usize = 17;
+    pub const DUP: usize = 23;
+    pub const DUP3: usize = 24;
+    pub const FCNTL: usize = 25;
+    pub const IOCTL: usize = 29;
+    pub const MKDIRAT: usize = 34;
+    pub const UNLINKAT: usize = 35;
+    pub const SYMLINKAT: usize = 36;
+    pub const LINKAT: usize = 37;
+    pub const UMOUNT2: usize = 39;
+    pub const MOUNT: usize = 40;
+    pub const FTRUNCATE: usize = 46;
+    pub const FACCESSAT: usize = 48;
+    pub const CHDIR: usize = 49;
+    pub const FCHMODAT: usize = 53;
+    pub const FCHOWNAT: usize = 54;
+    pub const OPENAT: usize = 56;
+    pub const CLOSE: usize = 57;
+    pub const PIPE2: usize = 59;
+    pub const GETDENTS64: usize = 61;
+    pub const LSEEK: usize = 62;
+    pub const READ: usize = 63;
+    pub const WRITE: usize = 64;
+    pub const READV: usize = 65;
+    pub const WRITEV: usize = 66;
+    pub const READLINKAT: usize = 78;
+    pub const NEWFSTATAT: usize = 79;
+    pub const FSTAT: usize = 80;
+    pub const SYNC: usize = 81;
+    pub const EXIT: usize = 93;
+    pub const EXIT_GROUP: usize = 94;
+    pub const NANOSLEEP: usize = 101;
+    pub const CLOCK_GETTIME: usize = 113;
+    pub const SCHED_YIELD: usize = 124;
+    pub const KILL: usize = 129;
+    pub const RT_SIGACTION: usize = 134;
+    pub const RT_SIGPROCMASK: usize = 135;
+    pub const RT_SIGRETURN: usize = 139;
+    pub const REBOOT: usize = 142;
+    pub const SETGID: usize = 144;
+    pub const SETUID: usize = 146;
+    pub const TIMES: usize = 153;
+    pub const SETPGID: usize = 154;
+    pub const GETPGID: usize = 155;
+    pub const GETSID: usize = 156;
+    pub const SETSID: usize = 157;
+    pub const UNAME: usize = 160;
+    pub const UMASK: usize = 166;
+    pub const GETTIMEOFDAY: usize = 169;
+    pub const GETPID: usize = 172;
+    pub const GETPPID: usize = 173;
+    pub const GETUID: usize = 174;
+    pub const GETEUID: usize = 175;
+    pub const GETGID: usize = 176;
+    pub const GETEGID: usize = 177;
+    pub const SYSINFO: usize = 179;
+    pub const BRK: usize = 214;
+    pub const MUNMAP: usize = 215;
+    pub const CLONE: usize = 220;
+    pub const EXECVE: usize = 221;
+    pub const MMAP: usize = 222;
+    pub const MPROTECT: usize = 226;
+    pub const WAIT4: usize = 260;
+    pub const RENAMEAT2: usize = 276;
+}
+
+/// Error numbers (returned negated in a0).
+pub mod errno {
+    pub const EPERM: i32 = 1;
+    pub const ENOENT: i32 = 2;
+    pub const ESRCH: i32 = 3;
+    pub const EINTR: i32 = 4;
+    pub const EIO: i32 = 5;
+    pub const ENXIO: i32 = 6;
+    pub const E2BIG: i32 = 7;
+    pub const ENOEXEC: i32 = 8;
+    pub const EBADF: i32 = 9;
+    pub const ECHILD: i32 = 10;
+    pub const EAGAIN: i32 = 11;
+    pub const ENOMEM: i32 = 12;
+    pub const EACCES: i32 = 13;
+    pub const EFAULT: i32 = 14;
+    pub const EBUSY: i32 = 16;
+    pub const EEXIST: i32 = 17;
+    pub const EXDEV: i32 = 18;
+    pub const ENODEV: i32 = 19;
+    pub const ENOTDIR: i32 = 20;
+    pub const EISDIR: i32 = 21;
+    pub const EINVAL: i32 = 22;
+    pub const ENFILE: i32 = 23;
+    pub const EMFILE: i32 = 24;
+    pub const ENOTTY: i32 = 25;
+    pub const EFBIG: i32 = 27;
+    pub const ENOSPC: i32 = 28;
+    pub const ESPIPE: i32 = 29;
+    pub const EROFS: i32 = 30;
+    pub const EMLINK: i32 = 31;
+    pub const EPIPE: i32 = 32;
+    pub const ERANGE: i32 = 34;
+    pub const ENAMETOOLONG: i32 = 36;
+    pub const ENOSYS: i32 = 38;
+    pub const ENOTEMPTY: i32 = 39;
+    pub const ELOOP: i32 = 40;
+
+    /// Short description, as printed by `strerror`.
+    pub fn describe(e: i32) -> &'static str {
+        match e {
+            EPERM => "Operation not permitted",
+            ENOENT => "No such file or directory",
+            ESRCH => "No such process",
+            EINTR => "Interrupted system call",
+            EIO => "I/O error",
+            ENXIO => "No such device or address",
+            E2BIG => "Argument list too long",
+            ENOEXEC => "Exec format error",
+            EBADF => "Bad file descriptor",
+            ECHILD => "No child processes",
+            EAGAIN => "Resource temporarily unavailable",
+            ENOMEM => "Out of memory",
+            EACCES => "Permission denied",
+            EFAULT => "Bad address",
+            EBUSY => "Device or resource busy",
+            EEXIST => "File exists",
+            EXDEV => "Cross-device link",
+            ENODEV => "No such device",
+            ENOTDIR => "Not a directory",
+            EISDIR => "Is a directory",
+            EINVAL => "Invalid argument",
+            ENFILE => "Too many open files in system",
+            EMFILE => "Too many open files",
+            ENOTTY => "Not a terminal",
+            EFBIG => "File too large",
+            ENOSPC => "No space left on device",
+            ESPIPE => "Illegal seek",
+            EROFS => "Read-only file system",
+            EMLINK => "Too many links",
+            EPIPE => "Broken pipe",
+            ERANGE => "Result out of range",
+            ENAMETOOLONG => "File name too long",
+            ENOSYS => "Function not implemented",
+            ENOTEMPTY => "Directory not empty",
+            ELOOP => "Too many levels of symbolic links",
+            _ => "Unknown error",
+        }
+    }
+}
+
+pub mod fcntl {
+    pub const O_RDONLY: u32 = 0;
+    pub const O_WRONLY: u32 = 1;
+    pub const O_RDWR: u32 = 2;
+    pub const O_ACCMODE: u32 = 3;
+    pub const O_CREAT: u32 = 0o100;
+    pub const O_EXCL: u32 = 0o200;
+    pub const O_NOCTTY: u32 = 0o400;
+    pub const O_TRUNC: u32 = 0o1000;
+    pub const O_APPEND: u32 = 0o2000;
+    pub const O_NONBLOCK: u32 = 0o4000;
+    pub const O_DIRECTORY: u32 = 0o200000;
+    pub const O_NOFOLLOW: u32 = 0o400000;
+    pub const O_CLOEXEC: u32 = 0o2000000;
+
+    pub const AT_FDCWD: i32 = -100;
+    pub const AT_SYMLINK_NOFOLLOW: u32 = 0x100;
+    pub const AT_REMOVEDIR: u32 = 0x200;
+
+    pub const F_DUPFD: u32 = 0;
+    pub const F_GETFD: u32 = 1;
+    pub const F_SETFD: u32 = 2;
+    pub const F_GETFL: u32 = 3;
+    pub const F_SETFL: u32 = 4;
+    pub const FD_CLOEXEC: u32 = 1;
+
+    pub const SEEK_SET: u32 = 0;
+    pub const SEEK_CUR: u32 = 1;
+    pub const SEEK_END: u32 = 2;
+
+    pub const R_OK: u32 = 4;
+    pub const W_OK: u32 = 2;
+    pub const X_OK: u32 = 1;
+    pub const F_OK: u32 = 0;
+}
+
+/// File mode bits.
+pub mod mode {
+    pub const S_IFMT: u32 = 0o170000;
+    pub const S_IFSOCK: u32 = 0o140000;
+    pub const S_IFLNK: u32 = 0o120000;
+    pub const S_IFREG: u32 = 0o100000;
+    pub const S_IFBLK: u32 = 0o060000;
+    pub const S_IFDIR: u32 = 0o040000;
+    pub const S_IFCHR: u32 = 0o020000;
+    pub const S_IFIFO: u32 = 0o010000;
+    pub const S_ISUID: u32 = 0o4000;
+    pub const S_ISGID: u32 = 0o2000;
+    pub const S_ISVTX: u32 = 0o1000;
+}
+
+/// `struct stat` as returned by `fstat`/`newfstatat`.
+#[repr(C)]
+#[derive(Debug, Default, Clone, Copy)]
+pub struct Stat {
+    pub dev: u32,
+    pub ino: u32,
+    pub mode: u32,
+    pub nlink: u32,
+    pub uid: u32,
+    pub gid: u32,
+    pub rdev: u32,
+    pub size: u64,
+    pub blksize: u32,
+    pub blocks: u32,
+    pub atime: i64,
+    pub mtime: i64,
+    pub ctime: i64,
+}
+
+/// Directory entry types (`d_type`).
+pub mod dt {
+    pub const UNKNOWN: u8 = 0;
+    pub const FIFO: u8 = 1;
+    pub const CHR: u8 = 2;
+    pub const DIR: u8 = 4;
+    pub const BLK: u8 = 6;
+    pub const REG: u8 = 8;
+    pub const LNK: u8 = 10;
+}
+
+/// Header of a `getdents64` record; the NUL-terminated name follows.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct Dirent64Header {
+    pub ino: u64,
+    pub off: i64,
+    pub reclen: u16,
+    pub kind: u8,
+}
+pub const DIRENT64_NAME_OFFSET: usize = 19;
+
+pub mod signal {
+    pub const SIGHUP: u32 = 1;
+    pub const SIGINT: u32 = 2;
+    pub const SIGQUIT: u32 = 3;
+    pub const SIGILL: u32 = 4;
+    pub const SIGTRAP: u32 = 5;
+    pub const SIGABRT: u32 = 6;
+    pub const SIGBUS: u32 = 7;
+    pub const SIGFPE: u32 = 8;
+    pub const SIGKILL: u32 = 9;
+    pub const SIGUSR1: u32 = 10;
+    pub const SIGSEGV: u32 = 11;
+    pub const SIGUSR2: u32 = 12;
+    pub const SIGPIPE: u32 = 13;
+    pub const SIGALRM: u32 = 14;
+    pub const SIGTERM: u32 = 15;
+    pub const SIGCHLD: u32 = 17;
+    pub const SIGCONT: u32 = 18;
+    pub const SIGSTOP: u32 = 19;
+    pub const SIGTSTP: u32 = 20;
+    pub const SIGTTIN: u32 = 21;
+    pub const SIGTTOU: u32 = 22;
+    pub const SIGWINCH: u32 = 28;
+    pub const NSIG: u32 = 32;
+
+    pub const SIG_DFL: usize = 0;
+    pub const SIG_IGN: usize = 1;
+
+    pub const SA_NOCLDSTOP: u32 = 1;
+    pub const SA_SIGINFO: u32 = 4;
+    pub const SA_ONSTACK: u32 = 0x0800_0000;
+    pub const SA_RESTART: u32 = 0x1000_0000;
+    pub const SA_NODEFER: u32 = 0x4000_0000;
+    pub const SA_RESETHAND: u32 = 0x8000_0000;
+    pub const SA_RESTORER: u32 = 0x0400_0000;
+
+    pub const SIG_BLOCK: u32 = 0;
+    pub const SIG_UNBLOCK: u32 = 1;
+    pub const SIG_SETMASK: u32 = 2;
+
+    /// `struct sigaction` (kernel layout).
+    #[repr(C)]
+    #[derive(Debug, Default, Clone, Copy)]
+    pub struct SigAction {
+        pub handler: usize,
+        pub flags: u32,
+        pub restorer: usize,
+        pub mask: u32,
+    }
+
+    pub fn name(sig: u32) -> &'static str {
+        match sig {
+            SIGHUP => "Hangup",
+            SIGINT => "Interrupt",
+            SIGQUIT => "Quit",
+            SIGILL => "Illegal instruction",
+            SIGTRAP => "Trace/breakpoint trap",
+            SIGABRT => "Aborted",
+            SIGBUS => "Bus error",
+            SIGFPE => "Floating point exception",
+            SIGKILL => "Killed",
+            SIGUSR1 => "User defined signal 1",
+            SIGSEGV => "Segmentation fault",
+            SIGUSR2 => "User defined signal 2",
+            SIGPIPE => "Broken pipe",
+            SIGALRM => "Alarm clock",
+            SIGTERM => "Terminated",
+            SIGCHLD => "Child exited",
+            SIGCONT => "Continued",
+            SIGSTOP => "Stopped (signal)",
+            SIGTSTP => "Stopped",
+            SIGTTIN => "Stopped (tty input)",
+            SIGTTOU => "Stopped (tty output)",
+            SIGWINCH => "Window changed",
+            _ => "Unknown signal",
+        }
+    }
+}
+
+pub mod wait {
+    pub const WNOHANG: u32 = 1;
+    pub const WUNTRACED: u32 = 2;
+    pub const WCONTINUED: u32 = 8;
+
+    pub fn exited(code: i32) -> i32 {
+        (code & 0xff) << 8
+    }
+    pub fn signaled(sig: u32) -> i32 {
+        (sig & 0x7f) as i32
+    }
+    pub fn stopped(sig: u32) -> i32 {
+        ((sig as i32) << 8) | 0x7f
+    }
+    pub const CONTINUED: i32 = 0xffff;
+
+    pub fn if_exited(s: i32) -> bool {
+        s & 0x7f == 0
+    }
+    pub fn exit_status(s: i32) -> i32 {
+        (s >> 8) & 0xff
+    }
+    pub fn if_signaled(s: i32) -> bool {
+        ((s & 0x7f) + 1) as i8 >> 1 > 0
+    }
+    pub fn term_sig(s: i32) -> u32 {
+        (s & 0x7f) as u32
+    }
+    pub fn if_stopped(s: i32) -> bool {
+        s & 0xff == 0x7f
+    }
+    pub fn stop_sig(s: i32) -> u32 {
+        ((s >> 8) & 0xff) as u32
+    }
+}
+
+pub mod clone {
+    /// `clone` is only supported with fork semantics: `flags == SIGCHLD`.
+    pub const SIGCHLD_ONLY: usize = 17;
+}
+
+pub mod mman {
+    pub const PROT_NONE: u32 = 0;
+    pub const PROT_READ: u32 = 1;
+    pub const PROT_WRITE: u32 = 2;
+    pub const PROT_EXEC: u32 = 4;
+    pub const MAP_SHARED: u32 = 1;
+    pub const MAP_PRIVATE: u32 = 2;
+    pub const MAP_FIXED: u32 = 0x10;
+    pub const MAP_ANONYMOUS: u32 = 0x20;
+    pub const MAP_FAILED: usize = usize::MAX;
+}
+
+pub mod reboot {
+    pub const MAGIC1: u32 = 0xfee1_dead;
+    pub const MAGIC2: u32 = 672_274_793;
+    pub const CMD_RESTART: u32 = 0x0123_4567;
+    pub const CMD_POWER_OFF: u32 = 0x4321_fedc;
+    pub const CMD_HALT: u32 = 0xcdef_0123;
+}
+
+pub mod ioctl {
+    pub const TCGETS: u32 = 0x5401;
+    pub const TCSETS: u32 = 0x5402;
+    pub const TCSETSW: u32 = 0x5403;
+    pub const TCSETSF: u32 = 0x5404;
+    pub const TIOCSCTTY: u32 = 0x540e;
+    pub const TIOCGPGRP: u32 = 0x540f;
+    pub const TIOCSPGRP: u32 = 0x5410;
+    pub const TIOCGWINSZ: u32 = 0x5413;
+    pub const TIOCSWINSZ: u32 = 0x5414;
+}
+
+/// Terminal attributes (subset of POSIX `termios`).
+pub mod termios {
+    #[repr(C)]
+    #[derive(Debug, Clone, Copy, Default)]
+    pub struct Termios {
+        pub iflag: u32,
+        pub oflag: u32,
+        pub cflag: u32,
+        pub lflag: u32,
+        pub line: u8,
+        pub cc: [u8; 19],
+    }
+
+    // c_iflag
+    pub const ICRNL: u32 = 0o400;
+    pub const IXON: u32 = 0o2000;
+    // c_oflag
+    pub const OPOST: u32 = 0o1;
+    pub const ONLCR: u32 = 0o4;
+    // c_lflag
+    pub const ISIG: u32 = 0o1;
+    pub const ICANON: u32 = 0o2;
+    pub const ECHO: u32 = 0o10;
+    pub const ECHOE: u32 = 0o20;
+    pub const ECHOK: u32 = 0o40;
+    pub const ECHOCTL: u32 = 0o1000;
+    pub const IEXTEN: u32 = 0o100000;
+    // c_cc indices
+    pub const VINTR: usize = 0;
+    pub const VQUIT: usize = 1;
+    pub const VERASE: usize = 2;
+    pub const VKILL: usize = 3;
+    pub const VEOF: usize = 4;
+    pub const VTIME: usize = 5;
+    pub const VMIN: usize = 6;
+    pub const VSUSP: usize = 10;
+    pub const VWERASE: usize = 14;
+
+    #[repr(C)]
+    #[derive(Debug, Clone, Copy, Default)]
+    pub struct WinSize {
+        pub rows: u16,
+        pub cols: u16,
+        pub xpixel: u16,
+        pub ypixel: u16,
+    }
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Timespec {
+    pub sec: i64,
+    pub nsec: i64,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Timeval {
+    pub sec: i64,
+    pub usec: i64,
+}
+
+pub mod clock {
+    pub const REALTIME: u32 = 0;
+    pub const MONOTONIC: u32 = 1;
+}
+
+/// `struct utsname`: six 65-byte fields.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct UtsName {
+    pub sysname: [u8; 65],
+    pub nodename: [u8; 65],
+    pub release: [u8; 65],
+    pub version: [u8; 65],
+    pub machine: [u8; 65],
+    pub domainname: [u8; 65],
+}
+
+/// Subset of `struct sysinfo`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SysInfo {
+    pub uptime: u32,
+    pub totalram: u32,
+    pub freeram: u32,
+    pub procs: u32,
+    pub mem_unit: u32,
+}
+
+/// `struct tms` for `times`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Tms {
+    pub utime: u32,
+    pub stime: u32,
+    pub cutime: u32,
+    pub cstime: u32,
+}
+
+/// Auxiliary vector keys.
+pub mod auxv {
+    pub const AT_NULL: usize = 0;
+    pub const AT_PHDR: usize = 3;
+    pub const AT_PHENT: usize = 4;
+    pub const AT_PHNUM: usize = 5;
+    pub const AT_PAGESZ: usize = 6;
+    pub const AT_ENTRY: usize = 9;
+    pub const AT_UID: usize = 11;
+    pub const AT_GID: usize = 13;
+    pub const AT_HWCAP: usize = 16;
+}
+
+/// Mount flags.
+pub mod mount {
+    pub const MS_RDONLY: u32 = 1;
+}

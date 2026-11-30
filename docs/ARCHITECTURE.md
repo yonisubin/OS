@@ -41,6 +41,18 @@ This document tracks the kernel's actual design. It grows with each milestone; [
 - **Lifecycle.** `spawn_kernel_thread` makes the new task a child of the caller. `exit` turns it into a zombie and wakes the parent. `wait_child` reaps it, which frees the kernel stack.
 - **Boot.** After setup, `kmain` starts the `kinit` thread and turns into the scheduler loop.
 
+## M4/M5: user space and processes
+
+- **Building programs.** `cargo xtask build` compiles `user/apps` (one binary per program), strips the binaries and packs them, plus `user/rootfs/`, into an archive. The kernel embeds the archive (`kernel/src/initrd.rs`) and unpacks it into a tmpfs root at boot.
+- **Address spaces** (`kernel/src/mm/aspace.rs`):
+  - Each process has a list of virtual memory areas (VMAs). Pages are allocated when first touched; `fork` shares them copy-on-write, using the RSW PTE bit and frame reference counts.
+  - The kernel never dereferences user pointers. `copy_in`/`copy_out` walk the page table, fault pages in as needed, and return `EFAULT` for bad addresses.
+- **System calls.** `ecall` from U-mode lands in `kernel/src/syscall/mod.rs`, where a7 selects the call. Interrupts are enabled while the call runs. Calls that return `EINTR` can be restarted if the signal handler was installed with `SA_RESTART`.
+- **`execve`** (`kernel/src/proc/exec.rs`) loads the PT_LOAD segments, builds the System V stack (argc, argv, envp, auxv) and resets the task's trap frame.
+- **`fork`/`exit`/`wait4`** live in `kernel/src/proc/process.rs`. Orphaned children are re-parented to init.
+- **pid 1.** The `kinit` kernel thread opens `/dev/console` three times (fds 0–2) and execs `/sbin/init`. Boot arguments of the form `init.X` become init's arguments.
+- **User runtime** (`user/ulib`): `_start`, system-call wrappers, a K&R-style `brk` allocator, `print!`, files, processes and signals.
+
 ## Source map
 
 | Path | Purpose |

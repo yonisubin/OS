@@ -1,5 +1,7 @@
 //! Rux32 build orchestrator: `cargo xtask <command>`.
 
+mod scenario;
+
 use std::env;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -12,23 +14,25 @@ const TARGET: &str = "riscv32imac-unknown-none-elf";
 const BOOT_OK_MARKER: &str = "[rux32] boot ok";
 const PANIC_MARKER: &str = "KERNEL PANIC";
 const KTEST_MARKER: &str = "[ktest] all passed";
-const BOOT_TIMEOUT: Duration = Duration::from_secs(30);
+const INIT_TEST_MARKER: &str = "[init] all tests passed";
+const BOOT_TIMEOUT: Duration = Duration::from_secs(120);
 
 const USAGE: &str = "\
 Usage: cargo xtask <command> [options]
 
 Commands:
-  build   Build the kernel                       [--release]
-  run     Build and boot the kernel in QEMU       [--release] [--gdb]
-  test    Run host tests and the QEMU boot test   [--release]
-  addr2line <addr>...  Map kernel addresses to function names [--release]
-  help    Show this message
+  build       Build user programs, the initrd and the kernel  [--release]
+  run         Build and boot in QEMU                          [--release] [--gdb]
+  test        Host tests, in-kernel tests, boot self-tests and
+              shell scenarios                                  [--release]
+  addr2line <addr>...  Map kernel addresses to function names
+  help        Show this message
 
 Inside QEMU, press Ctrl-A then X to quit.";
 
-struct Opts {
-    release: bool,
-    gdb: bool,
+pub struct Opts {
+    pub release: bool,
+    pub gdb: bool,
 }
 
 fn main() {
@@ -51,7 +55,7 @@ fn main() {
     }
     match cmd.as_str() {
         "build" => {
-            let k = build_kernel(&opts);
+            let k = build_all(&opts, &[], "kernel");
             println!("kernel: {}", k.display());
         }
         "run" => run(&opts),
@@ -62,16 +66,22 @@ fn main() {
     }
 }
 
-fn fail(msg: &str) -> ! {
+pub fn fail(msg: &str) -> ! {
     eprintln!("xtask: {msg}");
     exit(1);
 }
 
-fn root() -> PathBuf {
+pub fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .unwrap()
         .to_path_buf()
+}
+
+fn out_dir() -> PathBuf {
+    let d = root().join("target").join("rux32");
+    std::fs::create_dir_all(&d).unwrap();
+    d
 }
 
 fn cargo() -> Command {
@@ -88,13 +98,121 @@ fn check(status: std::io::Result<std::process::ExitStatus>, what: &str) {
     }
 }
 
-fn build_kernel(opts: &Opts) -> PathBuf {
-    build_kernel_with(opts, &[], "kernel")
+// ---------------------------------------------------------------------------
+// Building
+
+/// Names of the user programs (`user/apps/src/bin/*.rs`).
+fn user_programs() -> Vec<String> {
+    let mut v: Vec<String> = std::fs::read_dir(root().join("user/apps/src/bin"))
+        .unwrap()
+        .filter_map(|e| {
+            let p = e.ok()?.path();
+            (p.extension()? == "rs").then(|| p.file_stem().unwrap().to_string_lossy().to_string())
+        })
+        .collect();
+    v.sort();
+    v
+}
+
+/// Builds the user programs (always optimized) and returns
+/// (path in the file system, mode, contents) for each file of the root
+/// file system: programs plus everything under `user/rootfs`.
+fn build_rootfs() -> Vec<(String, u16, Vec<u8>)> {
+    check(
+        cargo()
+            .args([
+                "build",
+                "--package",
+                "apps",
+                "--target",
+                TARGET,
+                "--release",
+            ])
+            .status(),
+        "user programs build",
+    );
+    let bin_dir = root().join("target").join(TARGET).join("release");
+    let strip = llvm_tool("llvm-strip");
+    let stage = out_dir().join("bin");
+    std::fs::create_dir_all(&stage).unwrap();
+    let mut files = Vec::new();
+    for name in user_programs() {
+        let src = bin_dir.join(&name);
+        let dst = stage.join(&name);
+        check(
+            Command::new(&strip)
+                .args(["--strip-all", "-o"])
+                .arg(&dst)
+                .arg(&src)
+                .status(),
+            "llvm-strip",
+        );
+        let data = std::fs::read(&dst).unwrap();
+        let dir = if name == "init" { "sbin" } else { "bin" };
+        files.push((format!("{dir}/{name}"), 0o100755u16, data));
+    }
+    let extra = root().join("user/rootfs");
+    if extra.exists() {
+        collect_tree(&extra, &extra, &mut files);
+    }
+    files
+}
+
+fn collect_tree(base: &Path, dir: &Path, out: &mut Vec<(String, u16, Vec<u8>)>) {
+    let mut entries: Vec<_> = std::fs::read_dir(dir).unwrap().flatten().collect();
+    entries.sort_by_key(|e| e.path());
+    for e in entries {
+        let p = e.path();
+        let rel = p
+            .strip_prefix(base)
+            .unwrap()
+            .to_string_lossy()
+            .replace('\\', "/");
+        if p.is_dir() {
+            out.push((rel.clone(), 0o040755, Vec::new()));
+            collect_tree(base, &p, out);
+        } else {
+            let data = std::fs::read(&p).unwrap();
+            let exec = is_executable(&p);
+            out.push((rel, if exec { 0o100755 } else { 0o100644 }, data));
+        }
+    }
+}
+
+#[cfg(unix)]
+fn is_executable(p: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(p)
+        .map(|m| m.permissions().mode() & 0o111 != 0)
+        .unwrap_or(false)
+}
+
+#[cfg(not(unix))]
+fn is_executable(_: &Path) -> bool {
+    false
+}
+
+/// Packs files into the initrd format read by `kernel/src/initrd.rs`.
+fn pack_initrd(files: &[(String, u16, Vec<u8>)]) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(b"RUXARCH1");
+    out.extend_from_slice(&(files.len() as u32).to_le_bytes());
+    for (path, mode, data) in files {
+        out.extend_from_slice(&(path.len() as u16).to_le_bytes());
+        out.extend_from_slice(&mode.to_le_bytes());
+        out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        out.extend_from_slice(path.as_bytes());
+        out.extend_from_slice(data);
+        while out.len() % 4 != 0 {
+            out.push(0);
+        }
+    }
+    out
 }
 
 /// Builds the kernel with extra cargo features and copies the ELF to
-/// `target/rux32/<name>` (so differently-featured builds can coexist).
-fn build_kernel_with(opts: &Opts, features: &[&str], name: &str) -> PathBuf {
+/// `target/rux32/<name>`.
+fn build_kernel_with(opts: &Opts, features: &[&str], name: &str, initrd: Option<&Path>) -> PathBuf {
     let mut c = cargo();
     c.args(["build", "--package", "kernel", "--target", TARGET]);
     if opts.release {
@@ -103,6 +221,10 @@ fn build_kernel_with(opts: &Opts, features: &[&str], name: &str) -> PathBuf {
     if !features.is_empty() {
         c.args(["--features", &features.join(",")]);
     }
+    match initrd {
+        Some(p) => c.env("RUX32_INITRD", p),
+        None => c.env("RUX32_INITRD", ""),
+    };
     check(c.status(), "kernel build");
     let profile = if opts.release { "release" } else { "debug" };
     let built = root()
@@ -110,12 +232,25 @@ fn build_kernel_with(opts: &Opts, features: &[&str], name: &str) -> PathBuf {
         .join(TARGET)
         .join(profile)
         .join("kernel");
-    let out_dir = root().join("target").join("rux32");
-    std::fs::create_dir_all(&out_dir).unwrap();
-    let out = out_dir.join(name);
+    let out = out_dir().join(name);
     std::fs::copy(&built, &out).unwrap_or_else(|e| fail(&format!("copy kernel: {e}")));
     out
 }
+
+/// Builds user programs, the initrd and a kernel embedding it.
+fn build_all(opts: &Opts, features: &[&str], name: &str) -> PathBuf {
+    let files = build_rootfs();
+    let initrd = out_dir().join("initrd.bin");
+    let packed = pack_initrd(&files);
+    // Only rewrite when changed, so cargo does not rebuild needlessly.
+    if std::fs::read(&initrd).ok().as_deref() != Some(&packed[..]) {
+        std::fs::write(&initrd, &packed).unwrap();
+    }
+    build_kernel_with(opts, features, name, Some(&initrd))
+}
+
+// ---------------------------------------------------------------------------
+// Running
 
 /// Known install locations of the 32-bit OpenSBI firmware. Some QEMU
 /// packages (e.g. Debian/Ubuntu) do not bundle it; there it comes from the
@@ -137,18 +272,36 @@ fn bios() -> String {
         .unwrap_or_else(|| "default".into())
 }
 
-fn qemu(kernel: &Path) -> Command {
+pub struct Machine<'a> {
+    pub kernel: &'a Path,
+    pub disk: Option<&'a Path>,
+    pub append: &'a str,
+}
+
+pub fn qemu(m: &Machine) -> Command {
     let mut c = Command::new("qemu-system-riscv32");
     c.args(["-machine", "virt", "-m", "128M", "-smp", "1"])
         .args(["-bios", &bios()])
         .args(["-nographic", "-kernel"])
-        .arg(kernel);
+        .arg(m.kernel);
+    if !m.append.is_empty() {
+        c.args(["-append", m.append]);
+    }
+    if let Some(d) = m.disk {
+        c.arg("-drive")
+            .arg(format!("file={},format=raw,id=hd0,if=none", d.display()))
+            .args(["-device", "virtio-blk-device,drive=hd0"]);
+    }
     c
 }
 
 fn run(opts: &Opts) {
-    let kernel = build_kernel(opts);
-    let mut c = qemu(&kernel);
+    let kernel = build_all(opts, &[], "kernel");
+    let mut c = qemu(&Machine {
+        kernel: &kernel,
+        disk: None,
+        append: "",
+    });
     if opts.gdb {
         c.args(["-s", "-S"]);
         println!("QEMU is waiting for GDB on localhost:1234");
@@ -156,28 +309,46 @@ fn run(opts: &Opts) {
     check(c.status(), "qemu-system-riscv32 (is QEMU installed?)");
 }
 
+// ---------------------------------------------------------------------------
+// Testing
+
 fn test(opts: &Opts) {
     println!("==> host unit tests");
     check(
         cargo()
-            .args(["test", "--workspace", "--exclude", "kernel"])
+            .args([
+                "test",
+                "--workspace",
+                "--exclude",
+                "kernel",
+                "--exclude",
+                "ulib",
+                "--exclude",
+                "apps",
+            ])
             .status(),
         "host tests",
     );
 
     println!("==> in-kernel tests (ktest)");
-    let kernel = build_kernel_with(opts, &["ktest"], "kernel-ktest");
-    expect_output("ktest", &kernel, KTEST_MARKER);
+    let kernel = build_kernel_with(opts, &["ktest"], "kernel-ktest", None);
+    expect_output("ktest", &kernel, "", KTEST_MARKER);
 
-    println!("==> QEMU boot test");
-    let kernel = build_kernel(opts);
-    expect_output("boot test", &kernel, BOOT_OK_MARKER);
+    println!("==> boot self-tests (init.test=1)");
+    let kernel = build_all(opts, &[], "kernel");
+    expect_output("boot self-tests", &kernel, "init.test=1", INIT_TEST_MARKER);
+
+    let scen_dir = root().join("tests/scenarios");
+    if scen_dir.exists() {
+        println!("==> shell scenarios");
+        scenario::run_all(&kernel, &scen_dir);
+    }
     println!("\n==> all tests passed");
 }
 
 /// Boots `kernel` headless and fails unless `marker` appears without a panic.
-fn expect_output(what: &str, kernel: &Path, marker: &str) {
-    let output = boot_and_capture(kernel);
+fn expect_output(what: &str, kernel: &Path, append: &str, marker: &str) {
+    let output = boot_and_capture(kernel, append);
     let log = root().join("target").join("serial.log");
     let _ = std::fs::write(&log, &output);
     let shown: String = output
@@ -195,17 +366,22 @@ fn expect_output(what: &str, kernel: &Path, marker: &str) {
             log.display()
         ));
     }
+    let _ = BOOT_OK_MARKER;
 }
 
 /// Boots the kernel headless and returns its serial output. QEMU is killed
 /// if it has not powered off by itself within `BOOT_TIMEOUT`.
-fn boot_and_capture(kernel: &Path) -> String {
-    let mut child = qemu(kernel)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::inherit())
-        .spawn()
-        .unwrap_or_else(|e| fail(&format!("could not start qemu-system-riscv32: {e}")));
+fn boot_and_capture(kernel: &Path, append: &str) -> String {
+    let mut child = qemu(&Machine {
+        kernel,
+        disk: None,
+        append,
+    })
+    .stdin(Stdio::null())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::inherit())
+    .spawn()
+    .unwrap_or_else(|e| fail(&format!("could not start qemu-system-riscv32: {e}")));
     let mut stdout = child.stdout.take().unwrap();
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
@@ -229,8 +405,11 @@ fn boot_and_capture(kernel: &Path) -> String {
     String::from_utf8_lossy(&buf).replace('\r', "")
 }
 
-/// Directory holding the `llvm-tools` binaries of the active toolchain.
-fn llvm_tool(name: &str) -> PathBuf {
+// ---------------------------------------------------------------------------
+// Tools
+
+/// Path of an `llvm-tools` binary of the active toolchain.
+pub fn llvm_tool(name: &str) -> PathBuf {
     let out = Command::new("rustc")
         .current_dir(root())
         .args(["--print", "sysroot"])
@@ -248,18 +427,24 @@ fn llvm_tool(name: &str) -> PathBuf {
         .find_map(|l| l.strip_prefix("host: "))
         .unwrap_or("x86_64-unknown-linux-gnu")
         .to_string();
+    let exe = if cfg!(windows) { ".exe" } else { "" };
     Path::new(&sysroot)
         .join("lib/rustlib")
         .join(host)
         .join("bin")
-        .join(name)
+        .join(format!("{name}{exe}"))
 }
 
 fn addr2line(opts: &Opts, addrs: &[String]) {
     if addrs.is_empty() {
         fail("addr2line: give one or more addresses");
     }
-    let kernel = build_kernel(opts);
+    let kernel = out_dir().join("kernel");
+    let kernel = if kernel.exists() {
+        kernel
+    } else {
+        build_all(opts, &[], "kernel")
+    };
     // llvm-tools ships no symbolizer, so map addresses to the nearest
     // preceding function symbol from `llvm-nm`.
     let out = Command::new(llvm_tool("llvm-nm"))

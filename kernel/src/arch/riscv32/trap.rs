@@ -15,7 +15,7 @@ pub struct TrapFrame {
     pub regs: [usize; 32],
     pub sepc: usize,
     pub sstatus: usize,
-    _pad: [usize; 2],
+    pub _pad: [usize; 2],
 }
 
 pub const TRAP_FRAME_SIZE: usize = core::mem::size_of::<TrapFrame>();

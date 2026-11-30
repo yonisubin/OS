@@ -1,0 +1,132 @@
+//! Character and block device drivers reachable through device nodes.
+
+use super::vfs::{inode_any, Inode};
+use crate::error::{Errno, KResult};
+use crate::sync::SpinLock;
+use abi::mode::*;
+use alloc::sync::Arc;
+use alloc::vec::Vec;
+
+pub const fn mkdev(major: u32, minor: u32) -> u32 {
+    (major << 8) | minor
+}
+
+pub const DEV_NULL: u32 = mkdev(1, 3);
+pub const DEV_ZERO: u32 = mkdev(1, 5);
+pub const DEV_RANDOM: u32 = mkdev(1, 8);
+pub const DEV_URANDOM: u32 = mkdev(1, 9);
+pub const DEV_TTY: u32 = mkdev(5, 0);
+pub const DEV_CONSOLE: u32 = mkdev(5, 1);
+pub const DEV_TTY0: u32 = mkdev(4, 0);
+
+static BLOCK_DEVICES: SpinLock<Vec<(u32, Arc<dyn Inode>)>> = SpinLock::new(Vec::new());
+
+/// Registers a block device (e.g. a virtio disk) under `rdev`.
+pub fn register_block(rdev: u32, dev: Arc<dyn Inode>) {
+    BLOCK_DEVICES.lock().push((rdev, dev));
+}
+
+/// Driver object for the device number `rdev`.
+pub fn open_device(rdev: u32) -> KResult<Arc<dyn Inode>> {
+    Ok(match rdev {
+        DEV_NULL => Arc::new(Null),
+        DEV_ZERO => Arc::new(Zero),
+        DEV_RANDOM | DEV_URANDOM => Arc::new(Random),
+        DEV_TTY | DEV_CONSOLE | DEV_TTY0 => crate::tty::console_tty(),
+        _ => {
+            return BLOCK_DEVICES
+                .lock()
+                .iter()
+                .find(|(r, _)| *r == rdev)
+                .map(|(_, d)| d.clone())
+                .ok_or(Errno::ENXIO)
+        }
+    })
+}
+
+/// Standard device nodes for /dev: (name, type, rdev, mode).
+pub const NODES: &[(&str, u32, u32, u32)] = &[
+    ("null", S_IFCHR, DEV_NULL, 0o666),
+    ("zero", S_IFCHR, DEV_ZERO, 0o666),
+    ("random", S_IFCHR, DEV_RANDOM, 0o666),
+    ("urandom", S_IFCHR, DEV_URANDOM, 0o666),
+    ("tty", S_IFCHR, DEV_TTY, 0o666),
+    ("console", S_IFCHR, DEV_CONSOLE, 0o620),
+    ("tty0", S_IFCHR, DEV_TTY0, 0o620),
+];
+
+fn chr_stat(rdev: u32, mode: u32) -> abi::Stat {
+    abi::Stat {
+        mode: S_IFCHR | mode,
+        rdev,
+        nlink: 1,
+        blksize: 4096,
+        ..Default::default()
+    }
+}
+
+struct Null;
+
+impl Inode for Null {
+    fn stat(&self) -> abi::Stat {
+        chr_stat(DEV_NULL, 0o666)
+    }
+    fn read_at(&self, _: u64, _: &mut [u8], _: u32) -> KResult<usize> {
+        Ok(0)
+    }
+    fn write_at(&self, _: u64, buf: &[u8], _: u32) -> KResult<usize> {
+        Ok(buf.len())
+    }
+    inode_any!();
+}
+
+struct Zero;
+
+impl Inode for Zero {
+    fn stat(&self) -> abi::Stat {
+        chr_stat(DEV_ZERO, 0o666)
+    }
+    fn read_at(&self, _: u64, buf: &mut [u8], _: u32) -> KResult<usize> {
+        buf.fill(0);
+        Ok(buf.len())
+    }
+    fn write_at(&self, _: u64, buf: &[u8], _: u32) -> KResult<usize> {
+        Ok(buf.len())
+    }
+    inode_any!();
+}
+
+struct Random;
+
+static RNG: SpinLock<u64> = SpinLock::new(0);
+
+/// xorshift64*, seeded from the time counter (not cryptographically secure).
+pub fn random_u64() -> u64 {
+    let mut s = RNG.lock();
+    if *s == 0 {
+        *s = crate::arch::riscv32::csr::time() | 1;
+    }
+    let mut x = *s;
+    x ^= x >> 12;
+    x ^= x << 25;
+    x ^= x >> 27;
+    *s = x;
+    x.wrapping_mul(0x2545_f491_4f6c_dd1d)
+}
+
+impl Inode for Random {
+    fn stat(&self) -> abi::Stat {
+        chr_stat(DEV_URANDOM, 0o666)
+    }
+    fn read_at(&self, _: u64, buf: &mut [u8], _: u32) -> KResult<usize> {
+        for chunk in buf.chunks_mut(8) {
+            let r = random_u64().to_le_bytes();
+            chunk.copy_from_slice(&r[..chunk.len()]);
+        }
+        Ok(buf.len())
+    }
+    fn write_at(&self, _: u64, buf: &[u8], _: u32) -> KResult<usize> {
+        Ok(buf.len())
+    }
+    inode_any!();
+}

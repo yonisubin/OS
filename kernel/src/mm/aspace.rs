@@ -1,0 +1,407 @@
+//! User address spaces: VMAs, demand paging, copy-on-write, user copies.
+
+use super::paging::*;
+use super::{frame, page_round_down, page_round_up, phys_to_virt, PAGE_SIZE, USER_END};
+use crate::error::{Errno, KResult};
+use alloc::collections::BTreeMap;
+use alloc::string::String;
+use alloc::vec::Vec;
+
+/// Top of the user stack (one unmapped page above it).
+pub const USER_STACK_TOP: usize = 0xBFFF_0000;
+/// Maximum stack size (pages are allocated on demand).
+pub const USER_STACK_MAX: usize = 8 << 20;
+/// Lowest address handed out by `mmap` (grows downward below the stack).
+pub const MMAP_TOP: usize = USER_STACK_TOP - USER_STACK_MAX - PAGE_SIZE;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VmaKind {
+    /// ELF segment (pre-loaded) or anonymous mapping.
+    Anon,
+    Heap,
+    Stack,
+}
+
+#[derive(Debug, Clone)]
+pub struct Vma {
+    pub start: usize,
+    pub end: usize,
+    /// PTE_R / PTE_W / PTE_X.
+    pub perm: usize,
+    pub kind: VmaKind,
+}
+
+pub struct AddressSpace {
+    pub pt: PageTable,
+    pub vmas: BTreeMap<usize, Vma>,
+    pub brk_start: usize,
+    pub brk: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Access {
+    Read,
+    Write,
+    Exec,
+}
+
+impl AddressSpace {
+    pub fn new() -> KResult<Self> {
+        Ok(AddressSpace {
+            pt: PageTable::new_user().ok_or(Errno::ENOMEM)?,
+            vmas: BTreeMap::new(),
+            brk_start: 0,
+            brk: 0,
+        })
+    }
+
+    pub fn find_vma(&self, va: usize) -> Option<&Vma> {
+        let (_, v) = self.vmas.range(..=va).next_back()?;
+        (va < v.end).then_some(v)
+    }
+
+    fn overlaps(&self, start: usize, end: usize) -> bool {
+        self.vmas
+            .range(..end)
+            .next_back()
+            .is_some_and(|(_, v)| v.end > start)
+    }
+
+    pub fn add_vma(&mut self, start: usize, end: usize, perm: usize, kind: VmaKind) -> KResult<()> {
+        if start >= end
+            || end > USER_END
+            || !start.is_multiple_of(PAGE_SIZE)
+            || !end.is_multiple_of(PAGE_SIZE)
+        {
+            return Err(Errno::EINVAL);
+        }
+        if self.overlaps(start, end) {
+            return Err(Errno::EEXIST);
+        }
+        self.vmas.insert(
+            start,
+            Vma {
+                start,
+                end,
+                perm,
+                kind,
+            },
+        );
+        Ok(())
+    }
+
+    /// Frees pages in `[start, end)` (page aligned).
+    fn free_pages(&mut self, start: usize, end: usize) {
+        for va in (start..end).step_by(PAGE_SIZE) {
+            if let Some(pa) = self.pt.unmap(va) {
+                frame::free_page(pa);
+            }
+        }
+    }
+
+    /// Removes mappings in `[start, end)`, splitting VMAs as needed.
+    pub fn unmap_range(&mut self, start: usize, end: usize) {
+        let affected: Vec<Vma> = self
+            .vmas
+            .range(..end)
+            .filter(|(_, v)| v.end > start)
+            .map(|(_, v)| v.clone())
+            .collect();
+        for v in affected {
+            self.vmas.remove(&v.start);
+            if v.start < start {
+                let mut left = v.clone();
+                left.end = start;
+                self.vmas.insert(left.start, left);
+            }
+            if v.end > end {
+                let mut right = v.clone();
+                right.start = end;
+                self.vmas.insert(right.start, right);
+            }
+            self.free_pages(v.start.max(start), v.end.min(end));
+        }
+    }
+
+    /// Changes permissions of `[start, end)`; all of it must be mapped.
+    pub fn protect(&mut self, start: usize, end: usize, perm: usize) -> KResult<()> {
+        let mut va = start;
+        while va < end {
+            let v = self.find_vma(va).ok_or(Errno::ENOMEM)?;
+            va = v.end;
+        }
+        let affected: Vec<Vma> = self
+            .vmas
+            .range(..end)
+            .filter(|(_, v)| v.end > start)
+            .map(|(_, v)| v.clone())
+            .collect();
+        for v in affected {
+            self.vmas.remove(&v.start);
+            let (s, e) = (v.start.max(start), v.end.min(end));
+            if v.start < s {
+                let mut l = v.clone();
+                l.end = s;
+                self.vmas.insert(l.start, l);
+            }
+            if v.end > e {
+                let mut r = v.clone();
+                r.start = e;
+                self.vmas.insert(r.start, r);
+            }
+            let mut m = v.clone();
+            m.start = s;
+            m.end = e;
+            m.perm = perm;
+            self.vmas.insert(s, m);
+            for p in (s..e).step_by(PAGE_SIZE) {
+                if let Some(slot) = self.pt.pte_slot(p, false) {
+                    if *slot & PTE_V != 0 {
+                        let cow = *slot & PTE_COW != 0;
+                        let mut flags = perm | PTE_U | PTE_V | PTE_A | PTE_D;
+                        if cow {
+                            flags = (flags & !PTE_W) | PTE_COW;
+                        }
+                        *slot = (*slot & !0x3ff) | flags;
+                    }
+                }
+            }
+        }
+        crate::arch::riscv32::flush_tlb();
+        Ok(())
+    }
+
+    /// Finds a free range of `len` bytes for `mmap`, searching downward.
+    pub fn find_free_range(&self, len: usize) -> Option<usize> {
+        let mut top = MMAP_TOP;
+        for (_, v) in self.vmas.range(..MMAP_TOP).rev() {
+            if v.end <= top && top - v.end >= len {
+                return Some(top - len);
+            }
+            top = top.min(v.start);
+        }
+        let floor = page_round_up(self.brk.max(self.brk_start)) + (64 << 20);
+        (top >= floor + len).then(|| top - len)
+    }
+
+    /// Makes the page containing `va` present with the requested access,
+    /// allocating (demand paging) or copying (COW) as needed. Returns the
+    /// physical address of `va`.
+    pub fn fault_in(&mut self, va: usize, access: Access) -> KResult<usize> {
+        let vma = self.find_vma(va).ok_or(Errno::EFAULT)?;
+        let needed = match access {
+            Access::Read => PTE_R,
+            Access::Write => PTE_W,
+            Access::Exec => PTE_X,
+        };
+        if vma.perm & needed == 0 {
+            return Err(Errno::EFAULT);
+        }
+        let perm = vma.perm;
+        let page = page_round_down(va);
+        let slot = self.pt.pte_slot(page, true).ok_or(Errno::ENOMEM)?;
+        if *slot & PTE_V == 0 {
+            let pa = frame::alloc_page().ok_or(Errno::ENOMEM)?;
+            *slot = ((pa >> 12) << 10) | perm | PTE_U | PTE_V | PTE_A | PTE_D;
+            return Ok(pa + (va - page));
+        }
+        let pa = ((*slot >> 10) << 12) & !(PAGE_SIZE - 1);
+        if access == Access::Write && *slot & PTE_COW != 0 {
+            let new_pa = if frame::refcount(pa) == 1 {
+                pa
+            } else {
+                let n = frame::alloc_page().ok_or(Errno::ENOMEM)?;
+                // SAFETY: both frames are reachable through the direct map.
+                unsafe {
+                    core::ptr::copy_nonoverlapping(
+                        phys_to_virt(pa) as *const u8,
+                        phys_to_virt(n) as *mut u8,
+                        PAGE_SIZE,
+                    );
+                }
+                frame::free_page(pa);
+                n
+            };
+            *slot = ((new_pa >> 12) << 10) | perm | PTE_U | PTE_V | PTE_A | PTE_D;
+            crate::arch::riscv32::flush_tlb_page(page);
+            return Ok(new_pa + (va - page));
+        }
+        Ok(pa + (va - page))
+    }
+
+    /// Handles a user page fault. Returns false if the access is invalid.
+    pub fn handle_fault(&mut self, va: usize, access: Access) -> bool {
+        self.fault_in(va, access).is_ok()
+    }
+
+    /// Calls `f(kernel_ptr, len)` for each page-sized chunk of the user
+    /// range `[va, va+len)`.
+    fn for_each_chunk(
+        &mut self,
+        va: usize,
+        len: usize,
+        access: Access,
+        mut f: impl FnMut(*mut u8, usize, usize),
+    ) -> KResult<()> {
+        if va.checked_add(len).is_none_or(|e| e > USER_END) {
+            return Err(Errno::EFAULT);
+        }
+        let mut done = 0;
+        while done < len {
+            let cur = va + done;
+            let n = (PAGE_SIZE - cur % PAGE_SIZE).min(len - done);
+            let pa = self.fault_in(cur, access)?;
+            f(phys_to_virt(pa) as *mut u8, n, done);
+            done += n;
+        }
+        Ok(())
+    }
+
+    pub fn copy_out(&mut self, va: usize, data: &[u8]) -> KResult<()> {
+        self.for_each_chunk(va, data.len(), Access::Write, |p, n, off| {
+            // SAFETY: `p` points to `n` bytes of a user page we own.
+            unsafe { core::ptr::copy_nonoverlapping(data[off..].as_ptr(), p, n) };
+        })
+    }
+
+    pub fn copy_in(&mut self, va: usize, buf: &mut [u8]) -> KResult<()> {
+        let len = buf.len();
+        self.for_each_chunk(va, len, Access::Read, |p, n, off| {
+            // SAFETY: as above.
+            unsafe { core::ptr::copy_nonoverlapping(p, buf[off..].as_mut_ptr(), n) };
+        })
+    }
+
+    /// Writes `data` at `va` ignoring the VMA's write permission (used when
+    /// loading program segments).
+    pub fn load_bytes(&mut self, va: usize, data: &[u8]) -> KResult<()> {
+        let mut done = 0;
+        while done < data.len() {
+            let cur = va + done;
+            let n = (PAGE_SIZE - cur % PAGE_SIZE).min(data.len() - done);
+            let pa = self.fault_in(cur, Access::Read)?;
+            // SAFETY: freshly allocated user page reachable via direct map.
+            unsafe {
+                core::ptr::copy_nonoverlapping(
+                    data[done..].as_ptr(),
+                    phys_to_virt(pa) as *mut u8,
+                    n,
+                )
+            };
+            done += n;
+        }
+        Ok(())
+    }
+
+    /// Reads a NUL-terminated string of at most `max` bytes.
+    pub fn read_cstr(&mut self, va: usize, max: usize) -> KResult<String> {
+        let mut out = Vec::new();
+        let mut cur = va;
+        loop {
+            let pa = self.fault_in(cur, Access::Read)?;
+            let n = PAGE_SIZE - cur % PAGE_SIZE;
+            // SAFETY: `n` readable bytes in a present user page.
+            let chunk = unsafe { core::slice::from_raw_parts(phys_to_virt(pa) as *const u8, n) };
+            if let Some(i) = chunk.iter().position(|&b| b == 0) {
+                out.extend_from_slice(&chunk[..i]);
+                break;
+            }
+            out.extend_from_slice(chunk);
+            if out.len() > max {
+                return Err(Errno::ENAMETOOLONG);
+            }
+            cur += n;
+        }
+        if out.len() > max {
+            return Err(Errno::ENAMETOOLONG);
+        }
+        String::from_utf8(out).map_err(|_| Errno::EINVAL)
+    }
+
+    /// Duplicates this address space for `fork`, sharing pages
+    /// copy-on-write.
+    pub fn fork(&mut self) -> KResult<AddressSpace> {
+        let mut child = AddressSpace::new()?;
+        child.vmas = self.vmas.clone();
+        child.brk_start = self.brk_start;
+        child.brk = self.brk;
+        let mut err = None;
+        let cpt = &mut child.pt;
+        self.pt.for_each_user_page(|va, slot| {
+            if err.is_some() {
+                return;
+            }
+            let pa = ((*slot >> 10) << 12) & !(PAGE_SIZE - 1);
+            if *slot & (PTE_W | PTE_COW) != 0 {
+                *slot = (*slot & !PTE_W) | PTE_COW;
+            }
+            let flags = *slot & (PTE_R | PTE_W | PTE_X | PTE_U | PTE_COW);
+            frame::page_ref(pa);
+            if cpt.map(va, pa, flags).is_err() {
+                frame::free_page(pa);
+                err = Some(Errno::ENOMEM);
+            }
+        });
+        crate::arch::riscv32::flush_tlb();
+        match err {
+            Some(e) => Err(e),
+            None => Ok(child),
+        }
+    }
+
+    /// Sets the program break; returns the new (or unchanged) break.
+    pub fn set_brk(&mut self, new: usize) -> usize {
+        if new < self.brk_start || new >= MMAP_TOP {
+            return self.brk;
+        }
+        let old_end = page_round_up(self.brk);
+        let new_end = page_round_up(new);
+        if new_end > old_end {
+            if self.overlaps(old_end, new_end) {
+                return self.brk;
+            }
+            // Extend (or create) the heap VMA.
+            match self.vmas.get_mut(&self.brk_start) {
+                Some(v) if v.kind == VmaKind::Heap => v.end = new_end,
+                _ => {
+                    if self
+                        .add_vma(self.brk_start, new_end, PTE_R | PTE_W, VmaKind::Heap)
+                        .is_err()
+                    {
+                        return self.brk;
+                    }
+                }
+            }
+        } else if new_end < old_end {
+            self.free_pages(new_end, old_end);
+            if new_end == self.brk_start {
+                self.vmas.remove(&self.brk_start);
+            } else if let Some(v) = self.vmas.get_mut(&self.brk_start) {
+                v.end = new_end;
+            }
+        }
+        self.brk = new;
+        new
+    }
+
+    /// Number of resident user pages.
+    pub fn resident_pages(&mut self) -> usize {
+        let mut n = 0;
+        self.pt.for_each_user_page(|_, _| n += 1);
+        n
+    }
+}
+
+impl Drop for AddressSpace {
+    fn drop(&mut self) {
+        let mut pages = Vec::new();
+        self.pt.for_each_user_page(|_, slot| {
+            pages.push(((*slot >> 10) << 12) & !(PAGE_SIZE - 1));
+            *slot = 0;
+        });
+        for pa in pages {
+            frame::free_page(pa);
+        }
+        self.pt.destroy();
+    }
+}

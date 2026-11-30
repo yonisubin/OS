@@ -11,6 +11,9 @@ extern crate alloc;
 mod console;
 mod arch;
 mod drivers;
+mod error;
+mod fs;
+mod initrd;
 #[cfg(feature = "ktest")]
 mod ktest;
 mod mm;
@@ -18,8 +21,33 @@ mod panic;
 mod proc;
 mod sbi;
 mod sync;
+mod syscall;
+mod time;
 mod timer;
 mod trap;
+mod tty;
+
+use alloc::string::String;
+use sync::SpinLock;
+
+static HOSTNAME: SpinLock<Option<String>> = SpinLock::new(None);
+static BOOTARGS: SpinLock<Option<String>> = SpinLock::new(None);
+
+pub fn hostname() -> String {
+    HOSTNAME
+        .lock()
+        .clone()
+        .unwrap_or_else(|| String::from("rux32"))
+}
+
+pub fn set_hostname(name: &str) {
+    *HOSTNAME.lock() = Some(String::from(name));
+}
+
+/// Kernel command line from the device tree.
+pub fn bootargs() -> String {
+    BOOTARGS.lock().clone().unwrap_or_default()
+}
 
 use arch::riscv32 as rv;
 
@@ -71,6 +99,8 @@ pub extern "C" fn kmain(hart_id: usize, dtb: usize) -> ! {
     println!("kernel : {kstart:#010x}..{kend:#010x}");
     println!("dtb    : {dtb:#010x} ({} bytes)", fdt.total_size());
     println!("cmdline: {}", fdt.bootargs().unwrap_or(""));
+    *BOOTARGS.lock() = Some(String::from(fdt.bootargs().unwrap_or("")));
+    println!("initrd : {} KiB", initrd::size() / 1024);
     match sbi::spec_version() {
         Some((major, minor)) => println!("sbi    : v{major}.{minor}"),
         None => println!("sbi    : legacy"),
@@ -95,12 +125,34 @@ pub extern "C" fn kmain(hart_id: usize, dtb: usize) -> ! {
     let timebase = fdt.timebase_frequency().unwrap_or(10_000_000) as u64;
     timer::init(timebase);
 
+    if let Some((base, size)) = fdt
+        .find_compatible("riscv,plic0")
+        .and_then(|n| n.reg().next())
+    {
+        let va = mm::paging::map_mmio(base as usize, size as usize);
+        // SAFETY: the DTB describes a PLIC there, now mapped.
+        unsafe { drivers::plic::init(va) };
+        if let Some(irq) = fdt.find_compatible("ns16550a").and_then(|n| n.interrupt()) {
+            drivers::plic::enable(irq, tty::uart_interrupt);
+            console::enable_rx_interrupt();
+        }
+    }
+    if let Some((base, size)) = fdt
+        .find_compatible("google,goldfish-rtc")
+        .and_then(|n| n.reg().next())
+    {
+        let va = mm::paging::map_mmio(base as usize, size as usize);
+        // SAFETY: the DTB describes a Goldfish RTC there, now mapped.
+        unsafe { time::init_goldfish(va) };
+    }
+
     proc::spawn_kernel_thread("kinit", kinit);
     // This boot stack now becomes hart 0's scheduler stack.
     proc::sched::run()
 }
 
-/// First kernel thread: finishes bring-up once scheduling works.
+/// First kernel thread: finishes bring-up once scheduling works, then
+/// becomes the first user process (pid 1).
 fn kinit() {
     timer::sleep_ticks(5);
     println!(
@@ -112,11 +164,43 @@ fn kinit() {
     );
 
     #[cfg(feature = "ktest")]
-    ktest::run_all();
-
-    #[cfg(not(feature = "ktest"))]
     {
-        println!("{BOOT_OK_MARKER}");
-        sbi::shutdown(false);
+        ktest::run_all();
+        sbi::shutdown(false)
     }
+    #[cfg(not(feature = "ktest"))]
+    start_userspace()
+}
+
+/// Mounts the root file system and runs init as pid 1.
+#[cfg(not(feature = "ktest"))]
+fn start_userspace() -> ! {
+    fs::init_ramfs_root();
+    println!("{BOOT_OK_MARKER}");
+
+    // Standard streams on the console (no controlling terminal for init).
+    let flags = abi::fcntl::O_RDWR | abi::fcntl::O_NOCTTY;
+    for _ in 0..3 {
+        let f = fs::open("/dev/console", flags, 0).expect("open /dev/console");
+        proc::current().files.lock().insert(f, false).unwrap();
+    }
+
+    // init.<word> boot arguments are passed to init as arguments.
+    let mut argv = alloc::vec![String::from("init")];
+    for a in bootargs().split_whitespace() {
+        if let Some(rest) = a.strip_prefix("init.") {
+            argv.push(String::from(rest));
+        }
+    }
+    let envp = alloc::vec![
+        String::from("PATH=/bin:/sbin"),
+        String::from("HOME=/root"),
+        String::from("TERM=vt100"),
+    ];
+    for path in ["/sbin/init", "/bin/init"] {
+        if let Err(e) = proc::exec_user(path, &argv, &envp) {
+            println!("kinit: cannot run {path}: {e:?}");
+        }
+    }
+    panic!("no init program found");
 }

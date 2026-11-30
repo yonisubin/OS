@@ -112,3 +112,9 @@ pub fn console_getchar() -> Option<u8> {
         Some(r as u8)
     }
 }
+
+/// Reboots the machine.
+pub fn reboot() -> ! {
+    call(EID_SRST, 0, 1, 0, 0); // reset_type = cold reboot
+    shutdown(false)
+}

@@ -1,0 +1,6 @@
+[package]
+name = "elf"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "ELF32 (RISC-V) executable parser"

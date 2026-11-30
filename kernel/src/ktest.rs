@@ -29,7 +29,7 @@ const TESTS: &[Test] = &[
 
 pub const PASS_MARKER: &str = "[ktest] all passed";
 
-pub fn run_all() -> ! {
+pub fn run_all() {
     println!("[ktest] running {} tests", TESTS.len());
     for t in TESTS {
         print!("[ktest] {} ... ", t.name);
@@ -37,5 +37,4 @@ pub fn run_all() -> ! {
         println!("ok");
     }
     println!("{PASS_MARKER}");
-    crate::sbi::shutdown(false)
 }

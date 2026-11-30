@@ -118,6 +118,14 @@ pub fn block_current() {
     switch_to_scheduler();
 }
 
+/// Parks the current task, which the caller has marked `Stopped`, until a
+/// SIGCONT/SIGKILL makes it runnable again.
+pub fn stop_current() {
+    let was = arch::disable_interrupts();
+    switch_to_scheduler();
+    arch::restore_interrupts(was);
+}
+
 /// Stops running the current task forever (it must already be a zombie or
 /// otherwise unreachable from run queues).
 pub fn exit_current() -> ! {
@@ -150,6 +158,12 @@ pub fn run() -> ! {
         };
         if task.state() != State::Runnable {
             continue; // stale queue entry (e.g. stopped or killed)
+        }
+        // Switch to the task's address space (kernel threads use the
+        // kernel-only table).
+        match task.mm.lock().as_ref() {
+            Some(mm) => mm.pt.activate(),
+            None => crate::mm::paging::activate_kernel(),
         }
         let cpu = cpu();
         cpu.slice_left = TIME_SLICE;

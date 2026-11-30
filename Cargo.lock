@@ -3,7 +3,23 @@
 version = 4
 
 [[package]]
+name = "abi"
+version = "0.1.0"
+
+[[package]]
+name = "apps"
+version = "0.1.0"
+dependencies = [
+ "abi",
+ "ulib",
+]
+
+[[package]]
 name = "buddy"
+version = "0.1.0"
+
+[[package]]
+name = "elf"
 version = "0.1.0"
 
 [[package]]
@@ -14,8 +30,17 @@ version = "0.1.0"
 name = "kernel"
 version = "0.1.0"
 dependencies = [
+ "abi",
  "buddy",
+ "elf",
  "fdt",
+]
+
+[[package]]
+name = "ulib"
+version = "0.1.0"
+dependencies = [
+ "abi",
 ]
 
 [[package]]

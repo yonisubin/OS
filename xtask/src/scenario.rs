@@ -1,0 +1,182 @@
+//! Scripted shell scenarios driven over the serial console.
+//!
+//! File format (`tests/scenarios/*.txt`):
+//!   `# ...`        comment
+//!   `> command`    type a command line (followed by Enter)
+//!   `< text`       wait until `text` appears in the output since the last command
+//!   `!< text`      fail if `text` appeared since the last command (checked at
+//!                  the next prompt)
+//!   `^C` / `^Z` / `^D`  send a control character
+//!   `= prompt`     wait for the shell prompt
+
+use crate::{fail, qemu, root, Machine};
+use std::io::{Read, Write};
+use std::path::Path;
+use std::process::Stdio;
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+const PROMPT: &str = "$ ";
+const STEP_TIMEOUT: Duration = Duration::from_secs(60);
+
+struct Console {
+    out: Arc<Mutex<Vec<u8>>>,
+    stdin: std::process::ChildStdin,
+    /// Output offset where the current command's output starts.
+    mark: usize,
+}
+
+impl Console {
+    fn text(&self) -> String {
+        String::from_utf8_lossy(&self.out.lock().unwrap()).replace('\r', "")
+    }
+
+    fn since_mark(&self) -> String {
+        let all = self.out.lock().unwrap();
+        String::from_utf8_lossy(&all[self.mark.min(all.len())..]).replace('\r', "")
+    }
+
+    fn wait_for(&self, what: &str, ctx: &str) {
+        let start = Instant::now();
+        while start.elapsed() < STEP_TIMEOUT {
+            if self.since_mark().contains(what) {
+                return;
+            }
+            if self.text().contains("KERNEL PANIC") {
+                self.dump_and_fail(&format!("{ctx}: kernel panic"));
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        self.dump_and_fail(&format!("{ctx}: timed out waiting for {what:?}"));
+    }
+
+    fn wait_prompt(&mut self, ctx: &str) {
+        // The prompt must appear after the mark and be the last output.
+        let start = Instant::now();
+        while start.elapsed() < STEP_TIMEOUT {
+            let s = self.since_mark();
+            if s.ends_with(PROMPT) {
+                return;
+            }
+            if self.text().contains("KERNEL PANIC") {
+                self.dump_and_fail(&format!("{ctx}: kernel panic"));
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        self.dump_and_fail(&format!("{ctx}: timed out waiting for the prompt"));
+    }
+
+    fn send(&mut self, bytes: &[u8]) {
+        self.mark = self.out.lock().unwrap().len();
+        self.stdin.write_all(bytes).unwrap();
+        self.stdin.flush().unwrap();
+    }
+
+    fn dump_and_fail(&self, msg: &str) -> ! {
+        let log = root().join("target").join("serial.log");
+        let _ = std::fs::write(&log, self.text());
+        let tail: Vec<String> = self
+            .text()
+            .lines()
+            .rev()
+            .take(30)
+            .map(String::from)
+            .collect();
+        eprintln!("---- last console lines ----");
+        for l in tail.iter().rev() {
+            eprintln!("{l}");
+        }
+        fail(&format!("{msg} (full log: {})", log.display()));
+    }
+}
+
+/// Boots once and runs every scenario file in order.
+pub fn run_all(kernel: &Path, dir: &Path) {
+    run_all_with(kernel, None, dir)
+}
+
+pub fn run_all_with(kernel: &Path, disk: Option<&Path>, dir: &Path) {
+    let mut files: Vec<_> = std::fs::read_dir(dir)
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|e| e == "txt"))
+        .collect();
+    files.sort();
+
+    let mut child = qemu(&Machine {
+        kernel,
+        disk,
+        append: "",
+    })
+    .stdin(Stdio::piped())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::inherit())
+    .spawn()
+    .unwrap_or_else(|e| fail(&format!("could not start qemu: {e}")));
+    let mut stdout = child.stdout.take().unwrap();
+    let out = Arc::new(Mutex::new(Vec::new()));
+    let o2 = out.clone();
+    thread::spawn(move || {
+        let mut buf = [0u8; 4096];
+        while let Ok(n) = stdout.read(&mut buf) {
+            if n == 0 {
+                break;
+            }
+            o2.lock().unwrap().extend_from_slice(&buf[..n]);
+        }
+    });
+    let mut con = Console {
+        out,
+        stdin: child.stdin.take().unwrap(),
+        mark: 0,
+    };
+    con.wait_prompt("boot");
+
+    let mut total = 0;
+    for f in &files {
+        let name = f.file_name().unwrap().to_string_lossy().to_string();
+        let script = std::fs::read_to_string(f).unwrap();
+        let mut steps = 0;
+        let mut forbidden: Vec<String> = Vec::new();
+        for (ln, line) in script.lines().enumerate() {
+            let ctx = format!("{name}:{}", ln + 1);
+            let line = line.trim_end();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            if let Some(cmd) = line.strip_prefix("> ") {
+                for f in forbidden.drain(..) {
+                    if con.since_mark().contains(&f) {
+                        con.dump_and_fail(&format!("{ctx}: unexpected output {f:?}"));
+                    }
+                }
+                con.send(format!("{cmd}\n").as_bytes());
+                steps += 1;
+            } else if let Some(text) = line.strip_prefix("< ") {
+                con.wait_for(text, &ctx);
+            } else if let Some(text) = line.strip_prefix("!< ") {
+                forbidden.push(text.to_string());
+            } else if line == "= prompt" {
+                con.wait_prompt(&ctx);
+                for f in forbidden.drain(..) {
+                    if con.since_mark().contains(&f) {
+                        con.dump_and_fail(&format!("{ctx}: unexpected output {f:?}"));
+                    }
+                }
+            } else if let Some(c) = line.strip_prefix('^') {
+                let b = c.as_bytes()[0] & 0x1f;
+                con.send(&[b]);
+            } else {
+                fail(&format!("{ctx}: bad scenario line {line:?}"));
+            }
+        }
+        con.wait_prompt(&format!("{name}: end"));
+        println!("scenario {name}: ok ({steps} commands)");
+        total += 1;
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    println!("{total} scenario files passed");
+}
