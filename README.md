@@ -4,7 +4,7 @@ A UNIX-like operating system for 32-bit RISC-V, written in Rust.
 
 - **Kernel:** monolithic, runs in S-mode on top of OpenSBI, targets the QEMU `virt` board (RV32IMAC, Sv32 paging).
 - **Toolchain:** stable `rustc`/LLVM (`riscv32imac-unknown-none-elf`) today. The project's own Rust-subset compiler, `rxc`, comes in a later milestone.
-- **Status:** milestone **M1** (boots, reads the device tree, handles traps and timer interrupts). See [docs/PLAN.md](docs/PLAN.md) for the full plan, specs and milestones.
+- **Status:** milestone **M2** (higher-half kernel with paging, frame allocator and heap). See [docs/PLAN.md](docs/PLAN.md) for the full plan, specs and milestones.
 
 ## Quick start
 

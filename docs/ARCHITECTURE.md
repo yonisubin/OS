@@ -18,6 +18,18 @@ This document tracks the kernel's actual design. It grows with each milestone; [
 - Panics print the message and a frame-pointer backtrace. `cargo xtask addr2line <addr>` maps the addresses to function names.
 - `SpinLock` (`kernel/src/sync/spin.rs`) disables local interrupts while held.
 
+## M2: memory
+
+- **Higher half.** The kernel is linked at `0xC020_0000` and loaded at `0x8020_0000` (`kernel/linker.ld`, entry `__entry_phys`). `_start` turns on a static boot page table (4 MiB pages: identity map plus direct map) and jumps to the virtual address.
+- **Frames.** `crates/buddy` is a buddy allocator (orders 0..10) whose bookkeeping lives in side arrays placed right after the kernel image. `kernel/src/mm/frame.rs` wraps it with per-page reference counts, ready for copy-on-write. The DTB range stays reserved.
+- **Kernel page table** (`kernel/src/mm/paging.rs`):
+  - RAM is direct-mapped at `0xC000_0000` with 4 MiB RW pages and no execute permission.
+  - The 4 MiB regions holding the kernel image use 4 KiB pages: text is RX, rodata is R, the rest is RW, and an unmapped guard page sits below the boot stack.
+  - Devices are mapped on demand into the MMIO window at `0xF000_0000` (`map_mmio`).
+  - User address spaces copy the kernel's root entries (768..1023) when they are created.
+- **Heap** (`kernel/src/mm/heap.rs`): size classes from 16 B to 2 KiB are carved from pages. Larger requests go straight to the buddy allocator and are given back to it when freed.
+- **ktest.** `cargo xtask test` also boots a kernel built with `--features ktest`, which runs the tests listed in `kernel/src/ktest.rs`.
+
 ## Source map
 
 | Path | Purpose |
@@ -33,6 +45,9 @@ This document tracks the kernel's actual design. It grows with each milestone; [
 | `kernel/src/drivers/uart16550.rs` | UART driver |
 | `kernel/src/sync/` | Locks |
 | `crates/fdt` | Device tree parser |
+| `crates/buddy` | Buddy frame allocator |
+| `kernel/src/mm/` | Frames, heap, Sv32 page tables, MMIO window |
+| `kernel/src/ktest.rs` | In-kernel test runner |
 | `xtask/` | `cargo xtask build/run/test` |
 
 ## Planned subsystems

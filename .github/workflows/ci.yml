@@ -19,7 +19,9 @@ jobs:
         run: cargo fmt --all --check
       - name: Clippy (kernel)
         run: cargo clippy --package kernel --target riscv32imac-unknown-none-elf -- -D warnings
+      - name: Clippy (kernel, ktest build)
+        run: cargo clippy --package kernel --target riscv32imac-unknown-none-elf --features ktest -- -D warnings
       - name: Clippy (host tools)
-        run: cargo clippy --workspace --exclude kernel -- -D warnings
+        run: cargo clippy --workspace --exclude kernel --all-targets -- -D warnings
       - name: Test (host tests + QEMU boot test)
         run: cargo xtask test

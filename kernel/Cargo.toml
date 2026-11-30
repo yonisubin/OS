@@ -11,3 +11,7 @@ bench = false
 
 [dependencies]
 fdt = { path = "../crates/fdt" }
+buddy = { path = "../crates/buddy" }
+
+[features]
+ktest = []

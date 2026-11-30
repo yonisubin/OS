@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 const TARGET: &str = "riscv32imac-unknown-none-elf";
 const BOOT_OK_MARKER: &str = "[rux32] boot ok";
 const PANIC_MARKER: &str = "KERNEL PANIC";
+const KTEST_MARKER: &str = "[ktest] all passed";
 const BOOT_TIMEOUT: Duration = Duration::from_secs(30);
 
 const USAGE: &str = "\
@@ -88,18 +89,32 @@ fn check(status: std::io::Result<std::process::ExitStatus>, what: &str) {
 }
 
 fn build_kernel(opts: &Opts) -> PathBuf {
+    build_kernel_with(opts, &[], "kernel")
+}
+
+/// Builds the kernel with extra cargo features and copies the ELF to
+/// `target/rux32/<name>` (so differently-featured builds can coexist).
+fn build_kernel_with(opts: &Opts, features: &[&str], name: &str) -> PathBuf {
     let mut c = cargo();
     c.args(["build", "--package", "kernel", "--target", TARGET]);
     if opts.release {
         c.arg("--release");
     }
+    if !features.is_empty() {
+        c.args(["--features", &features.join(",")]);
+    }
     check(c.status(), "kernel build");
     let profile = if opts.release { "release" } else { "debug" };
-    root()
+    let built = root()
         .join("target")
         .join(TARGET)
         .join(profile)
-        .join("kernel")
+        .join("kernel");
+    let out_dir = root().join("target").join("rux32");
+    std::fs::create_dir_all(&out_dir).unwrap();
+    let out = out_dir.join(name);
+    std::fs::copy(&built, &out).unwrap_or_else(|e| fail(&format!("copy kernel: {e}")));
+    out
 }
 
 /// Known install locations of the 32-bit OpenSBI firmware. Some QEMU
@@ -150,19 +165,36 @@ fn test(opts: &Opts) {
         "host tests",
     );
 
+    println!("==> in-kernel tests (ktest)");
+    let kernel = build_kernel_with(opts, &["ktest"], "kernel-ktest");
+    expect_output("ktest", &kernel, KTEST_MARKER);
+
     println!("==> QEMU boot test");
     let kernel = build_kernel(opts);
-    let output = boot_and_capture(&kernel);
-    print!("{output}");
+    expect_output("boot test", &kernel, BOOT_OK_MARKER);
+    println!("\n==> all tests passed");
+}
+
+/// Boots `kernel` headless and fails unless `marker` appears without a panic.
+fn expect_output(what: &str, kernel: &Path, marker: &str) {
+    let output = boot_and_capture(kernel);
+    let log = root().join("target").join("serial.log");
+    let _ = std::fs::write(&log, &output);
+    let shown: String = output
+        .lines()
+        .skip_while(|l| !l.starts_with("Rux32"))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    print!("{shown}");
     if output.contains(PANIC_MARKER) {
-        fail("boot test: kernel panicked");
+        fail(&format!("{what}: kernel panicked (log: {})", log.display()));
     }
-    if !output.contains(BOOT_OK_MARKER) {
+    if !output.contains(marker) {
         fail(&format!(
-            "boot test: `{BOOT_OK_MARKER}` not seen within {BOOT_TIMEOUT:?}"
+            "{what}: `{marker}` not seen within {BOOT_TIMEOUT:?} (log: {})",
+            log.display()
         ));
     }
-    println!("\n==> all tests passed");
 }
 
 /// Boots the kernel headless and returns its serial output. QEMU is killed
