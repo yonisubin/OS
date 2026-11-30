@@ -60,6 +60,15 @@ errnos!(
     ENOSYS,
     ENOTEMPTY,
     ELOOP,
+    ENOTSOCK,
+    EPROTONOSUPPORT,
+    EOPNOTSUPP,
+    EAFNOSUPPORT,
+    EADDRINUSE,
+    ECONNRESET,
+    EISCONN,
+    ENOTCONN,
+    ECONNREFUSED,
 );
 
 impl fmt::Debug for Errno {

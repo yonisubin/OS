@@ -7,9 +7,11 @@ pub mod dev;
 pub mod ext2fs;
 pub mod file;
 pub mod gfxdev;
+pub mod memfd;
 pub mod pipe;
 pub mod poll;
 pub mod procfs;
+pub mod socket;
 pub mod tmpfs;
 
 pub use file::{FdTable, File};

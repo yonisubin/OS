@@ -40,6 +40,11 @@ impl File {
         self.fd
     }
 
+    /// Takes ownership of an open descriptor.
+    pub fn from_raw(fd: i32) -> File {
+        File { fd }
+    }
+
     /// Gives up ownership of the descriptor.
     pub fn into_raw(self) -> i32 {
         let fd = self.fd;

@@ -85,6 +85,17 @@ pub mod nr {
     pub const PRLIMIT64: usize = 261;
     pub const RENAMEAT2: usize = 276;
     pub const GETRANDOM: usize = 278;
+    pub const SOCKET: usize = 198;
+    pub const SOCKETPAIR: usize = 199;
+    pub const BIND: usize = 200;
+    pub const LISTEN: usize = 201;
+    pub const ACCEPT: usize = 202;
+    pub const CONNECT: usize = 203;
+    pub const SHUTDOWN: usize = 210;
+    pub const SENDMSG: usize = 211;
+    pub const RECVMSG: usize = 212;
+    pub const ACCEPT4: usize = 242;
+    pub const MEMFD_CREATE: usize = 279;
 }
 
 /// Error numbers (returned negated in a0).
@@ -124,6 +135,15 @@ pub mod errno {
     pub const ENOSYS: i32 = 38;
     pub const ENOTEMPTY: i32 = 39;
     pub const ELOOP: i32 = 40;
+    pub const ENOTSOCK: i32 = 88;
+    pub const EPROTONOSUPPORT: i32 = 93;
+    pub const EOPNOTSUPP: i32 = 95;
+    pub const EAFNOSUPPORT: i32 = 97;
+    pub const EADDRINUSE: i32 = 98;
+    pub const ECONNRESET: i32 = 104;
+    pub const EISCONN: i32 = 106;
+    pub const ENOTCONN: i32 = 107;
+    pub const ECONNREFUSED: i32 = 111;
 
     /// Short description, as printed by `strerror`.
     pub fn describe(e: i32) -> &'static str {
@@ -163,6 +183,15 @@ pub mod errno {
             ENOSYS => "Function not implemented",
             ENOTEMPTY => "Directory not empty",
             ELOOP => "Too many levels of symbolic links",
+            ENOTSOCK => "Socket operation on non-socket",
+            EPROTONOSUPPORT => "Protocol not supported",
+            EOPNOTSUPP => "Operation not supported",
+            EAFNOSUPPORT => "Address family not supported",
+            EADDRINUSE => "Address already in use",
+            ECONNRESET => "Connection reset by peer",
+            EISCONN => "Transport endpoint is already connected",
+            ENOTCONN => "Transport endpoint is not connected",
+            ECONNREFUSED => "Connection refused",
             _ => "Unknown error",
         }
     }
@@ -819,4 +848,62 @@ pub mod input {
         pub const DELETE: u16 = 111;
         pub const LEFTMETA: u16 = 125;
     }
+}
+
+/// Unix domain sockets (`AF_UNIX`, stream only) and fd passing.
+pub mod socket {
+    pub const AF_UNIX: u32 = 1;
+    pub const SOCK_STREAM: u32 = 1;
+    pub const SOCK_NONBLOCK: u32 = crate::fcntl::O_NONBLOCK;
+    pub const SOCK_CLOEXEC: u32 = crate::fcntl::O_CLOEXEC;
+    pub const SOL_SOCKET: i32 = 1;
+    pub const SCM_RIGHTS: i32 = 1;
+    pub const SHUT_RD: u32 = 0;
+    pub const SHUT_WR: u32 = 1;
+    pub const SHUT_RDWR: u32 = 2;
+    /// `recvmsg` flag: close-on-exec for received descriptors.
+    pub const MSG_CMSG_CLOEXEC: u32 = 0x4000_0000;
+    pub const MSG_DONTWAIT: u32 = 0x40;
+    /// Maximum descriptors in one `SCM_RIGHTS` message.
+    pub const MAX_FDS: usize = 16;
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    pub struct SockAddrUn {
+        pub family: u16,
+        pub path: [u8; 108],
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Debug, Default)]
+    pub struct IoVec {
+        pub base: usize,
+        pub len: usize,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Debug, Default)]
+    pub struct MsgHdr {
+        pub name: usize,
+        pub namelen: u32,
+        pub iov: usize,
+        pub iovlen: usize,
+        pub control: usize,
+        pub controllen: usize,
+        pub flags: i32,
+    }
+
+    /// Header of a control message; data follows (aligned to 4 bytes).
+    #[repr(C)]
+    #[derive(Clone, Copy, Debug, Default)]
+    pub struct CmsgHdr {
+        pub len: usize,
+        pub level: i32,
+        pub kind: i32,
+    }
+}
+
+/// `memfd_create` flags.
+pub mod memfd {
+    pub const MFD_CLOEXEC: u32 = 1;
 }
