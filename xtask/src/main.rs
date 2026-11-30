@@ -153,9 +153,13 @@ pub fn check(status: std::io::Result<std::process::ExitStatus>, what: &str) {
 // Building
 
 /// Names of the user programs (`user/apps/src/bin/*.rs`).
+/// Packages with user programs (each `src/bin/*.rs` is installed).
+const USER_PACKAGES: &[(&str, &str)] = &[("apps", "user/apps"), ("gui", "user/gui")];
+
 fn user_programs() -> Vec<String> {
-    let mut v: Vec<String> = std::fs::read_dir(root().join("user/apps/src/bin"))
-        .unwrap()
+    let mut v: Vec<String> = USER_PACKAGES
+        .iter()
+        .flat_map(|(_, dir)| std::fs::read_dir(root().join(dir).join("src/bin")).unwrap())
         .filter_map(|e| {
             let p = e.ok()?.path();
             (p.extension()? == "rs").then(|| p.file_stem().unwrap().to_string_lossy().to_string())
@@ -171,14 +175,8 @@ fn user_programs() -> Vec<String> {
 fn build_rootfs() -> Vec<(String, u16, Vec<u8>)> {
     check(
         cargo()
-            .args([
-                "build",
-                "--package",
-                "apps",
-                "--target",
-                TARGET,
-                "--release",
-            ])
+            .args(["build", "--package", "apps", "--package", "gui"])
+            .args(["--target", TARGET, "--release"])
             .status(),
         "user programs build",
     );
@@ -482,6 +480,8 @@ fn test(opts: &Opts) {
                 "ulib",
                 "--exclude",
                 "apps",
+                "--exclude",
+                "gui",
             ])
             .status(),
         "host tests",

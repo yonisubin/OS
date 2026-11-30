@@ -1,0 +1,12 @@
+[package]
+name = "gui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Rux32 graphical user interface: toolkit, window server, desktop and apps"
+autobins = true
+
+[dependencies]
+ulib = { path = "../ulib" }
+abi = { path = "../../crates/abi" }
+gfx = { path = "../../crates/gfx" }

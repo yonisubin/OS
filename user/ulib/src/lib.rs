@@ -9,8 +9,10 @@
 extern crate alloc;
 
 pub mod env;
+pub mod fb;
 pub mod fs;
 pub mod heap;
+pub mod input;
 pub mod io;
 pub mod process;
 pub mod signal;

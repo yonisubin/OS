@@ -1,6 +1,8 @@
 //! virtio over MMIO (version 2, "modern") and split virtqueues.
 
 pub mod blk;
+pub mod gpu;
+pub mod input;
 
 use crate::mm::{frame, phys_to_virt, virt_to_phys, PAGE_SIZE};
 use core::ptr::{read_volatile, write_volatile};
@@ -8,6 +10,8 @@ use core::sync::atomic::{fence, Ordering};
 
 pub const MAGIC: u32 = 0x7472_6976;
 pub const DEVICE_BLOCK: u32 = 2;
+pub const DEVICE_GPU: u32 = 16;
+pub const DEVICE_INPUT: u32 = 18;
 
 // Register offsets.
 const VERSION: usize = 0x004;
@@ -66,6 +70,17 @@ impl Transport {
     pub fn write(&self, off: usize, v: u32) {
         // SAFETY: as above.
         unsafe { write_volatile((self.base + off) as *mut u32, v) }
+    }
+
+    /// Byte access to the device configuration space (offset from CONFIG).
+    pub fn config_read8(&self, off: usize) -> u8 {
+        // SAFETY: valid MMIO block (constructor contract).
+        unsafe { read_volatile((self.base + CONFIG + off) as *const u8) }
+    }
+
+    pub fn config_write8(&self, off: usize, v: u8) {
+        // SAFETY: as above.
+        unsafe { write_volatile((self.base + CONFIG + off) as *mut u8, v) }
     }
 
     pub fn device_id(&self) -> u32 {
@@ -210,5 +225,21 @@ impl Queue {
     /// Consumes one used entry.
     pub fn pop_used(&mut self) {
         self.last_used = self.last_used.wrapping_add(1);
+    }
+
+    /// Consumes the next used entry: (descriptor head, bytes written).
+    pub fn pop_used_elem(&mut self) -> Option<(u32, u32)> {
+        if !self.has_used() {
+            return None;
+        }
+        let slot = 4 + 8 * (self.last_used as usize % QUEUE_SIZE);
+        // SAFETY: used ring layout: flags, idx, ring[QUEUE_SIZE] of
+        // {id: u32, len: u32}, within the queue's page.
+        let (id, len) = unsafe {
+            let p = (self.used as *mut u8).add(slot) as *const u32;
+            (read_volatile(p), read_volatile(p.add(1)))
+        };
+        self.last_used = self.last_used.wrapping_add(1);
+        Some((id, len))
     }
 }

@@ -9,6 +9,7 @@ pub mod aspace;
 pub mod frame;
 pub mod heap;
 pub mod paging;
+pub mod shared;
 
 pub const PAGE_SIZE: usize = 4096;
 pub const PAGE_SHIFT: usize = 12;
