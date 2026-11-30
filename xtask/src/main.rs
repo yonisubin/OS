@@ -20,6 +20,7 @@ Commands:
   build   Build the kernel                       [--release]
   run     Build and boot the kernel in QEMU       [--release] [--gdb]
   test    Run host tests and the QEMU boot test   [--release]
+  addr2line <addr>...  Map kernel addresses to function names [--release]
   help    Show this message
 
 Inside QEMU, press Ctrl-A then X to quit.";
@@ -36,11 +37,15 @@ fn main() {
         release: false,
         gdb: false,
     };
+    let mut free = Vec::new();
     for a in args {
         match a.as_str() {
             "--release" => opts.release = true,
             "--gdb" => opts.gdb = true,
-            other => fail(&format!("unknown option `{other}`\n\n{USAGE}")),
+            other if other.starts_with("--") => {
+                fail(&format!("unknown option `{other}`\n\n{USAGE}"))
+            }
+            other => free.push(other.to_string()),
         }
     }
     match cmd.as_str() {
@@ -50,6 +55,7 @@ fn main() {
         }
         "run" => run(&opts),
         "test" => test(&opts),
+        "addr2line" => addr2line(&opts, &free),
         "help" | "-h" | "--help" => println!("{USAGE}"),
         other => fail(&format!("unknown command `{other}`\n\n{USAGE}")),
     }
@@ -189,4 +195,63 @@ fn boot_and_capture(kernel: &Path) -> String {
     }
     let buf = rx.recv_timeout(Duration::from_secs(5)).unwrap_or_default();
     String::from_utf8_lossy(&buf).replace('\r', "")
+}
+
+/// Directory holding the `llvm-tools` binaries of the active toolchain.
+fn llvm_tool(name: &str) -> PathBuf {
+    let out = Command::new("rustc")
+        .current_dir(root())
+        .args(["--print", "sysroot"])
+        .output()
+        .unwrap_or_else(|e| fail(&format!("rustc: {e}")));
+    let sysroot = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let host = Command::new("rustc")
+        .current_dir(root())
+        .arg("-vV")
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
+        .unwrap_or_default();
+    let host = host
+        .lines()
+        .find_map(|l| l.strip_prefix("host: "))
+        .unwrap_or("x86_64-unknown-linux-gnu")
+        .to_string();
+    Path::new(&sysroot)
+        .join("lib/rustlib")
+        .join(host)
+        .join("bin")
+        .join(name)
+}
+
+fn addr2line(opts: &Opts, addrs: &[String]) {
+    if addrs.is_empty() {
+        fail("addr2line: give one or more addresses");
+    }
+    let kernel = build_kernel(opts);
+    // llvm-tools ships no symbolizer, so map addresses to the nearest
+    // preceding function symbol from `llvm-nm`.
+    let out = Command::new(llvm_tool("llvm-nm"))
+        .args(["-n", "-C", "--defined-only"])
+        .arg(&kernel)
+        .output()
+        .unwrap_or_else(|e| fail(&format!("llvm-nm: {e}")));
+    let mut syms: Vec<(u64, String)> = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|l| {
+            let mut it = l.splitn(3, ' ');
+            let addr = u64::from_str_radix(it.next()?, 16).ok()?;
+            let kind = it.next()?;
+            let name = it.next()?.to_string();
+            matches!(kind, "t" | "T").then_some((addr, name))
+        })
+        .collect();
+    syms.sort();
+    for a in addrs {
+        let addr = u64::from_str_radix(a.trim_start_matches("0x"), 16)
+            .unwrap_or_else(|_| fail(&format!("bad address `{a}`")));
+        match syms.iter().rev().find(|(s, _)| *s <= addr) {
+            Some((s, name)) => println!("{addr:#010x}  {name}+{:#x}", addr - s),
+            None => println!("{addr:#010x}  ??"),
+        }
+    }
 }

@@ -5,6 +5,9 @@ use core::arch::asm;
 const EID_BASE: usize = 0x10;
 const EID_DBCN: usize = 0x4442_434E; // Debug Console
 const EID_SRST: usize = 0x5352_5354; // System Reset
+const EID_TIME: usize = 0x5449_4D45; // Timer
+const EID_LEGACY_SET_TIMER: usize = 0x00;
+const EID_LEGACY_GETCHAR: usize = 0x02;
 const EID_LEGACY_PUTCHAR: usize = 0x01;
 const EID_LEGACY_SHUTDOWN: usize = 0x08;
 
@@ -82,5 +85,30 @@ pub fn shutdown(failure: bool) -> ! {
     loop {
         // SAFETY: waiting for an interrupt has no memory effects.
         unsafe { asm!("wfi") };
+    }
+}
+
+/// Programs the next timer interrupt at absolute `time` value `stime`.
+pub fn set_timer(stime: u64) {
+    let lo = stime as usize;
+    let hi = (stime >> 32) as usize;
+    let r = call(EID_TIME, 0, lo, hi, 0);
+    if r.error != 0 {
+        // SAFETY: legacy SBI v0.1 set_timer takes the 64-bit value in a0/a1.
+        unsafe {
+            asm!("ecall", inlateout("a0") lo => _, in("a1") hi,
+                 in("a7") EID_LEGACY_SET_TIMER, options(nostack));
+        }
+    }
+}
+
+/// Reads one byte from the firmware console, if available.
+#[allow(dead_code)]
+pub fn console_getchar() -> Option<u8> {
+    let r = legacy_call(EID_LEGACY_GETCHAR, 0);
+    if r < 0 {
+        None
+    } else {
+        Some(r as u8)
     }
 }

@@ -8,3 +8,6 @@ license.workspace = true
 name = "kernel"
 test = false
 bench = false
+
+[dependencies]
+fdt = { path = "../crates/fdt" }

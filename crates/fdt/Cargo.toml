@@ -1,0 +1,6 @@
+[package]
+name = "fdt"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Minimal flattened device tree (DTB) parser"
