@@ -1,0 +1,58 @@
+#!/bin/sh
+# rux32: start Rux32 (installed bundle). Uses the bundled rux-emu emulator,
+# so QEMU is not needed.
+#
+#   rux32            boot Rux32 (your disk: $RUX32_DATA/disk.img)
+#   rux32 test       boot a scratch copy in test mode and run the self-tests
+#   rux32 reset      replace your disk with a fresh one
+#   rux32 version    print the installed version
+set -eu
+
+self="$0"
+while [ -L "$self" ]; do
+    link=$(readlink "$self")
+    case "$link" in /*) self="$link" ;; *) self="$(dirname "$self")/$link" ;; esac
+done
+HERE=$(cd "$(dirname "$self")" && pwd)
+EMU="$HERE/bin/rux-emu"
+KERNEL="$HERE/share/kernel.elf"
+FRESH_DISK="$HERE/share/disk.img"
+DATA="${RUX32_DATA:-$HOME/.rux32}"
+
+case "${1:-run}" in
+run)
+    mkdir -p "$DATA"
+    [ -f "$DATA/disk.img" ] || cp "$FRESH_DISK" "$DATA/disk.img"
+    echo "Rux32: starting (quit with Ctrl-A then X; type 'poweroff' to shut down)"
+    exec "$EMU" --disk "$DATA/disk.img" "$KERNEL"
+    ;;
+test)
+    tmp=$(mktemp "${TMPDIR:-/tmp}/rux32-test.XXXXXX")
+    trap 'rm -f "$tmp"' EXIT
+    cp "$FRESH_DISK" "$tmp"
+    echo "rux32: booting in test mode..."
+    out=$("$EMU" --timeout 900 --disk "$tmp" --append "init.test=1 quiet" "$KERNEL" </dev/null 2>&1 || true)
+    printf '%s\n' "$out" | grep -E 'forktest:|selftest:|\[init\]' || true
+    if printf '%s' "$out" | grep -q '\[init\] all tests passed'; then
+        echo "rux32: self-test PASSED"
+    else
+        echo "rux32: self-test FAILED"
+        exit 1
+    fi
+    ;;
+reset)
+    mkdir -p "$DATA"
+    cp "$FRESH_DISK" "$DATA/disk.img"
+    echo "rux32: fresh disk at $DATA/disk.img"
+    ;;
+version)
+    cat "$HERE/VERSION"
+    ;;
+-h | --help | help)
+    sed -n '2,9p' "$self" | sed 's/^# \{0,1\}//'
+    ;;
+*)
+    echo "rux32: unknown command '$1' (try: rux32 help)" >&2
+    exit 2
+    ;;
+esac

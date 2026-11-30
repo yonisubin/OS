@@ -11,7 +11,7 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 fn usage() -> ! {
-    eprintln!("usage: rux-emu [--disk disk.img] [--append \"args\"] [--mem MiB] kernel.elf");
+    eprintln!("usage: rux-emu [--disk disk.img] [--append \"args\"] [--mem MiB] [--timeout secs] kernel.elf");
     std::process::exit(2);
 }
 
@@ -47,10 +47,12 @@ fn main() {
     let mut append = String::new();
     let mut mem = 128u32;
     let mut kernel_path = None;
+    let mut timeout: Option<f64> = None;
     while let Some(a) = args.next() {
         match a.as_str() {
             "--disk" => disk_path = Some(args.next().unwrap_or_else(|| usage())),
             "--append" => append = args.next().unwrap_or_else(|| usage()),
+            "--timeout" => timeout = args.next().and_then(|t| t.parse().ok()),
             "--mem" => {
                 mem = args
                     .next()
@@ -153,6 +155,12 @@ fn main() {
                     }
                 }
                 m.push_input(&fwd);
+            }
+            if timeout.is_some_and(|t| start.elapsed().as_secs_f64() > t) {
+                save(&mut m);
+                drop(raw);
+                eprintln!("\r\nrux-emu: timed out");
+                std::process::exit(124);
             }
             let mono = start.elapsed().as_nanos() as u64;
             let real = SystemTime::now()

@@ -27,7 +27,29 @@ root@rux32:~$ ps
   - All of it is built on the `ulib` runtime, with no libc.
 - **Toolchain:** stable `rustc`/LLVM targeting `riscv32imac-unknown-none-elf`. The project's own compiler, `rxc`, comes in a later milestone (see the plan).
 - **Emulator:** `rux-emu`, a RISC-V emulator written in Rust that boots the same kernel. No QEMU needed, and it is the basis for the browser and mobile version.
-- **Status:** milestones M0–M10, W2 and W3 are done. See [docs/PLAN.md](docs/PLAN.md) for the plan and the remaining milestones (installers, own compiler).
+- **Status:** milestones M0–M10 and W1–W3 are done. See [docs/PLAN.md](docs/PLAN.md) for the plan and the remaining milestones (the project's own compiler, `rxc`).
+
+## Install (no build needed)
+
+Releases come with ready-made bundles that include the `rux-emu` emulator, so you don't need QEMU or Rust.
+
+```sh
+# Linux and macOS
+curl -fsSL https://raw.githubusercontent.com/yonisubin/OS/HEAD/install/install.sh | sh
+rux32          # boot (your disk is kept in ~/.rux32)
+rux32 test     # run the self-tests
+```
+
+```powershell
+# Windows (PowerShell)
+irm https://raw.githubusercontent.com/yonisubin/OS/HEAD/install/install.ps1 | iex
+```
+
+Other ways to run it:
+- **Docker:** `docker run -it ghcr.io/yonisubin/rux32`. Add `-v rux32:/data` to keep the disk between runs.
+- **GitHub Codespaces:** the repository has a dev container with the toolchain and QEMU. Open a codespace and run `cargo xtask run`.
+
+These need a published release: push a tag such as `v1.0.0` and `.github/workflows/release.yml` builds and publishes the bundles, the web version and the Docker image. To build a bundle locally, run `cargo xtask bundle`.
 
 ## Try it in a browser (desktop or phone)
 
@@ -89,6 +111,7 @@ poweroff
 | `tools/mkfs-rux/` | Host tool that creates and reads ext2 images |
 | `emu/` | `rux-emu`: RV32 emulator (core library, CLI, WebAssembly build) |
 | `web/` | Browser front end (terminal, worker, PWA) |
+| `install/` | Installers and the `rux32` launcher |
 | `xtask/` | Build, run and test orchestration |
 | `tests/scenarios/` | Scripted shell sessions run by `cargo xtask test` |
 | `docs/` | Plan, architecture, ABI and system calls |

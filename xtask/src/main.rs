@@ -1,5 +1,6 @@
 //! Rux32 build orchestrator: `cargo xtask <command>`.
 
+mod bundle;
 mod scenario;
 mod web;
 
@@ -34,6 +35,8 @@ Commands:
   web [serve] [test]  Build the browser version into target/web; `serve`
               hosts it on http://127.0.0.1:8032, `test` runs the headless
               browser test (desktop and phone)
+  bundle      Build the release bundle for this platform
+              (target/bundle/rux32-<platform>.tar.gz or .zip)
   addr2line <addr>...  Map kernel addresses to function names
   help        Show this message
 
@@ -98,6 +101,9 @@ fn main() {
         }
         "addr2line" => addr2line(&opts, &free),
         "web" => web::web(&opts, &free),
+        "bundle" => {
+            bundle::bundle(&opts);
+        }
         "help" | "-h" | "--help" => println!("{USAGE}"),
         other => fail(&format!("unknown command `{other}`\n\n{USAGE}")),
     }

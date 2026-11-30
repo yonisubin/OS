@@ -1,0 +1,17 @@
+{
+  "name": "Rux32 development",
+  "image": "mcr.microsoft.com/devcontainers/rust:1-bookworm",
+  "postCreateCommand": "sudo apt-get update && sudo apt-get install -y qemu-system-misc opensbi e2fsprogs && rustup show",
+  "customizations": {
+    "vscode": {
+      "extensions": ["rust-lang.rust-analyzer"]
+    },
+    "codespaces": {
+      "openFiles": ["README.md"]
+    }
+  },
+  "forwardPorts": [8032],
+  "portsAttributes": {
+    "8032": { "label": "Rux32 web version (cargo xtask web serve)" }
+  }
+}

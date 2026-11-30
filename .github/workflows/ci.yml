@@ -78,3 +78,12 @@ jobs:
         with:
           name: web-screenshots
           path: target/web-*.png
+
+  docker:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the image and run the self-test inside it
+        run: |
+          docker build -t rux32 .
+          docker run --rm rux32 test
