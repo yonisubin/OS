@@ -1,0 +1,219 @@
+//! End-to-end test of the graphical desktop on rux-emu.
+//!
+//! Boots with a 640x480 display and the GUI started by init, then:
+//! - runs `guitest` on the serial console (kernel features the GUI uses);
+//! - types a command into the GUI terminal (keyboard -> wsd -> term ->
+//!   pty -> shell) and checks its effect from the serial console;
+//! - opens "About Rux32" from the panel's menu with the mouse and checks
+//!   that it runs;
+//! - checks the final screenshot for the panel, a terminal and the window.
+
+use crate::{check, fail, out_dir, root};
+use std::io::{Read, Write};
+use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+const W: usize = 640;
+const H: usize = 480;
+
+const SCRIPT: &str = "\
+0 wait wsd:
+15000 type echo typed-ok > /tmp/gui-typed\\n
+25000 type echo typed-ok > /tmp/gui-typed\\n
+35000 type echo typed-ok > /tmp/gui-typed\\n
+45000 click 40 462
+48000 click 60 415
+60000 click 40 462
+63000 click 60 415
+";
+
+struct Guest {
+    stdin: std::process::ChildStdin,
+    out: Arc<Mutex<String>>,
+}
+
+impl Guest {
+    fn send(&mut self, s: &str) {
+        let _ = self.stdin.write_all(s.as_bytes());
+        let _ = self.stdin.flush();
+    }
+
+    fn len(&self) -> usize {
+        self.out.lock().unwrap().len()
+    }
+
+    /// Waits until `text` appears after byte offset `from`.
+    fn wait(&self, from: usize, text: &str, secs: u64) -> bool {
+        let t0 = Instant::now();
+        while t0.elapsed() < Duration::from_secs(secs) {
+            if self
+                .out
+                .lock()
+                .unwrap()
+                .get(from..)
+                .is_some_and(|s| s.contains(text))
+            {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        false
+    }
+
+    /// Sends `cmd` every few seconds until `text` appears in its output.
+    fn poll(&mut self, cmd: &str, text: &str, secs: u64) -> bool {
+        let t0 = Instant::now();
+        while t0.elapsed() < Duration::from_secs(secs) {
+            let from = self.len();
+            self.send(cmd);
+            if self.wait(from + cmd.len(), text, 5) {
+                return true;
+            }
+        }
+        false
+    }
+}
+
+fn pixel(img: &[u8], x: usize, y: usize) -> (u8, u8, u8) {
+    let o = (y * W + x) * 3;
+    (img[o], img[o + 1], img[o + 2])
+}
+
+fn count(img: &[u8], c: (u8, u8, u8)) -> usize {
+    img.chunks_exact(3)
+        .filter(|p| (p[0], p[1], p[2]) == c)
+        .count()
+}
+
+pub fn run(kernel: &std::path::Path, files: &[(String, u16, Vec<u8>)]) {
+    check(
+        crate::cargo()
+            .args(["build", "--package", "rux-emu", "--release"])
+            .status(),
+        "rux-emu build",
+    );
+    let dir = out_dir();
+    let img = dir.join("gui-test-disk.img");
+    crate::make_image(&img, files);
+    let script = dir.join("gui-test.script");
+    std::fs::write(&script, SCRIPT).unwrap();
+    let shot = dir.join("gui-test.ppm");
+    let _ = std::fs::remove_file(&shot);
+    let exe = root().join("target/release").join(if cfg!(windows) {
+        "rux-emu.exe"
+    } else {
+        "rux-emu"
+    });
+    let mut child = Command::new(exe)
+        .arg("--disk")
+        .arg(&img)
+        .args(["--display", &format!("{W}x{H}")])
+        .args(["--append", "quiet init.autologin=root"])
+        .arg("--input-script")
+        .arg(&script)
+        .arg("--screenshot")
+        .arg(&shot)
+        .args(["--timeout", "400"])
+        .arg(kernel)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .unwrap_or_else(|e| fail(&format!("cannot start rux-emu: {e}")));
+    let out = Arc::new(Mutex::new(String::new()));
+    let mut stdout = child.stdout.take().unwrap();
+    let o2 = out.clone();
+    let reader = std::thread::spawn(move || {
+        let mut buf = [0u8; 4096];
+        while let Ok(n) = stdout.read(&mut buf) {
+            if n == 0 {
+                break;
+            }
+            o2.lock()
+                .unwrap()
+                .push_str(&String::from_utf8_lossy(&buf[..n]));
+        }
+    });
+    let mut g = Guest {
+        stdin: child.stdin.take().unwrap(),
+        out,
+    };
+    let log = root().join("target/gui-test.log");
+    let mut failures = Vec::new();
+    let step = |ok: bool, what: &str, failures: &mut Vec<String>| {
+        println!("gui test: {} {what}", if ok { "ok  " } else { "FAIL" });
+        if !ok {
+            failures.push(what.to_string());
+        }
+    };
+    let up = g.wait(0, "wsd:", 180);
+    step(up, "window server started by init", &mut failures);
+    if up {
+        let from = g.len();
+        g.send("guitest\n");
+        let ok = g.wait(from, "guitest: all", 120);
+        step(
+            ok,
+            "guitest (shared memory, memfd, sockets, devices)",
+            &mut failures,
+        );
+        let ok = g.poll("cat /tmp/gui-typed\n", "typed-ok", 90);
+        step(
+            ok,
+            "typing into the GUI terminal reaches its shell",
+            &mut failures,
+        );
+        let ok = g.poll("ps -e\n", "about", 60);
+        step(
+            ok,
+            "opening About from the panel menu with the mouse",
+            &mut failures,
+        );
+        std::thread::sleep(Duration::from_secs(3));
+    }
+    g.send("poweroff\n");
+    let t0 = Instant::now();
+    loop {
+        if let Ok(Some(_)) = child.try_wait() {
+            break;
+        }
+        if t0.elapsed() > Duration::from_secs(60) {
+            let _ = child.kill();
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    let _ = reader.join();
+    let _ = std::fs::write(&log, g.out.lock().unwrap().as_bytes());
+    match std::fs::read(&shot) {
+        Ok(ppm) if ppm.len() >= W * H * 3 => {
+            let px = &ppm[ppm.len() - W * H * 3..];
+            let (r, gg, b) = pixel(px, W / 2, H - 2);
+            step(
+                r > 0x12 && r < 0x40 && b >= r && gg < 0x40,
+                "screenshot: panel at the bottom",
+                &mut failures,
+            );
+            step(
+                count(px, (0x0d, 0x11, 0x17)) > 20_000,
+                "screenshot: terminal window",
+                &mut failures,
+            );
+            step(
+                count(px, (0xf4, 0xf5, 0xf7)) > 20_000,
+                "screenshot: About window",
+                &mut failures,
+            );
+            println!("gui test: screenshot {}", shot.display());
+        }
+        _ => step(false, "screenshot written", &mut failures),
+    }
+    if !failures.is_empty() {
+        fail(&format!(
+            "GUI test failed: {} (serial log: {})",
+            failures.join(", "),
+            log.display()
+        ));
+    }
+}

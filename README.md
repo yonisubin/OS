@@ -25,11 +25,18 @@ root@rux32:~$ ps
 - **Userland:**
   - `init`, a POSIX-style shell, and about 110 programs: coreutils, `grep`/`sed`/`awk`, `tar`/`gzip`, `less`, `man`, the editors `vi` and `edit` (nano-style), `top`, `bc` and more. The shell has pipes, redirections, here-documents, `if`/`case`/loops, functions, aliases, traps, `$(...)`, globbing and job control. Its line editor has history, Ctrl-R search and Tab completion.
   - All of it is built on the `ulib` runtime, with no libc.
+- **Graphical desktop:** with a display (QEMU `--gui`, `rux-emu --display`, or the browser), Rux32 boots into a desktop:
+  - **Window server:** `wsd`, a compositing window server, with window decorations, moving, resizing and keyboard shortcuts.
+  - **Desktop:** a panel with a launcher, the open windows and a clock.
+  - **Applications:** a terminal emulator, file manager, text editor, system monitor, image viewer and more.
+  - **Kernel support:** virtio-gpu and virtio-input drivers, shared memory mappings, memfds and pseudo-terminals. See [docs/GUI.md](docs/GUI.md).
 - **Toolchains:**
   - The OS is built with stable `rustc`/LLVM (`riscv32imac-unknown-none-elf`).
   - Rux32 also has its **own compiler, `rxc`**, which compiles a subset of Rust straight to RISC-V executables. It runs on the host and inside Rux32: `rxc hello.rs && ./hello`.
 - **Emulator:** `rux-emu`, a RISC-V emulator written in Rust that boots the same kernel. No QEMU needed, and it is the basis for the browser and mobile version.
 - **Status:** milestones M0–M11 and W1–W3 are done. M12 is partly done: rxc runs inside Rux32, but it cannot yet compile itself. See [docs/PLAN.md](docs/PLAN.md) for the plan.
+
+<img src="docs/screenshot-desktop.png" alt="The Rux32 desktop with a terminal, the system monitor, the file manager and the image viewer" width="720">
 
 ## Install (no build needed)
 
@@ -59,7 +66,7 @@ These need a published release: push a tag such as `v1.0.0` and `.github/workflo
 cargo xtask web serve      # then open http://127.0.0.1:8032
 ```
 
-The same kernel runs in the page on `rux-emu` compiled to WebAssembly. Files you create are saved in the browser, a key bar helps on phones, and **Run self-test** checks the system. To publish it, enable GitHub Pages for the repository (Settings, Pages, Source: GitHub Actions). The `Web version` workflow then deploys it on pushes to the default branch.
+The same kernel runs in the page on `rux-emu` compiled to WebAssembly. The page shows the graphical desktop once it starts; the **Terminal** button switches to the serial console and back. Files you create are saved in the browser, a key bar helps on phones (tap to click, long-press to right-click, ⌨ for the keyboard), and **Run self-test** checks the system. To publish it, enable GitHub Pages for the repository (Settings, Pages, Source: GitHub Actions). The `Web version` workflow then deploys it on pushes to the default branch.
 
 <img src="docs/screenshot-phone.png" alt="Rux32 running on a phone-sized screen" width="280">
 
@@ -77,9 +84,11 @@ Requirements:
 
 ```sh
 cargo xtask run          # build everything and boot (quit QEMU with Ctrl-A, X)
+cargo xtask run --gui    # with a display: QEMU opens a window with the desktop
 cargo xtask run --fresh  # start from a new disk image
 cargo xtask run --ram    # no disk: root file system in RAM
-cargo xtask test         # all tests (host, in-kernel, boot self-tests, shell scenarios)
+cargo xtask test         # all tests (host, in-kernel, boot self-tests, shell scenarios, desktop)
+cargo xtask gui-test     # only the graphical desktop test (rux-emu with a display)
 cargo xtask image        # (re)create target/rux32/disk.img
 cargo xtask rxc-test     # rxc golden tests (rxc output must match rustc's)
 cargo xtask utils-test   # golden tests of user programs (user-mode emulator)
@@ -127,8 +136,9 @@ poweroff
 | Path | Contents |
 |---|---|
 | `kernel/` | The kernel |
-| `crates/` | `no_std` libraries shared by the kernel, user space and host tools: `abi`, `elf`, `fdt`, `buddy`, `ext2` |
+| `crates/` | `no_std` libraries shared by the kernel, user space and host tools: `abi`, `elf`, `fdt`, `buddy`, `ext2`, and for the GUI `gfx`, `wsproto`, `vt` |
 | `user/ulib`, `user/apps` | User runtime library and programs |
+| `user/gui` | GUI toolkit, the window server `wsd`, the desktop and graphical applications |
 | `user/rootfs/` | Files copied into the root file system (`/etc/...`) |
 | `tools/mkfs-rux/` | Host tool that creates and reads ext2 images |
 | `emu/` | `rux-emu`: RV32 emulator (core library, CLI, WebAssembly build) |
@@ -145,3 +155,4 @@ poweroff
 - [docs/ABI.md](docs/ABI.md): boot, process, memory and structure conventions
 - [docs/SYSCALLS.md](docs/SYSCALLS.md): system call table
 - [docs/RXC_LANGUAGE.md](docs/RXC_LANGUAGE.md): the language accepted by rxc
+- [docs/GUI.md](docs/GUI.md): the graphical desktop (devices, window server, protocol, toolkit, apps)

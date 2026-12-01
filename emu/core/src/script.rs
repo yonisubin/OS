@@ -12,7 +12,11 @@
 //! 2050 click 120 40      # move there, press and release the left button
 //! 2100 wheel -1          # scroll
 //! 3000 screenshot a.ppm  # save the screen
+//! 0 wait wsd:            # pause until the console prints "wsd:"
 //! ```
+//!
+//! After a `wait` step, the times of the following steps count from the
+//! moment the text appeared.
 
 use crate::input::{BTN_LEFT, BTN_MIDDLE, BTN_RIGHT};
 use crate::Machine;
@@ -26,6 +30,8 @@ pub enum Action {
     Click(u32, u32),
     Wheel(i32),
     Screenshot(String),
+    /// Pause until the console output contains this text.
+    WaitOutput(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -97,12 +103,27 @@ pub fn parse(text: &str) -> Result<Vec<Step>, String> {
                 Action::Button(b, num(1)? != 0)
             }
             "screenshot" if !args.is_empty() => Action::Screenshot(args.to_string()),
+            "wait" if !args.is_empty() => Action::WaitOutput(args.to_string()),
             _ => return Err(err(&format!("unknown action `{verb}`"))),
         };
         steps.push(Step { at_ms, action });
     }
-    steps.sort_by_key(|s| s.at_ms);
-    Ok(steps)
+    // Sort by time within each stretch between `wait` steps.
+    let mut out = Vec::with_capacity(steps.len());
+    let mut chunk: Vec<Step> = Vec::new();
+    for st in steps {
+        let wait = matches!(st.action, Action::WaitOutput(_));
+        chunk.push(st);
+        if wait {
+            let w = chunk.pop().unwrap();
+            chunk.sort_by_key(|s| s.at_ms);
+            out.append(&mut chunk);
+            out.push(w);
+        }
+    }
+    chunk.sort_by_key(|s| s.at_ms);
+    out.append(&mut chunk);
+    Ok(out)
 }
 
 /// Performs an input action on the machine. Screenshots are left to the
@@ -120,6 +141,7 @@ pub fn apply(m: &mut Machine, a: &Action) -> Option<String> {
         }
         Action::Wheel(d) => m.wheel(*d),
         Action::Screenshot(path) => return Some(path.clone()),
+        Action::WaitOutput(_) => {}
     }
     None
 }
@@ -153,6 +175,21 @@ mod tests {
                 (2050, Action::Click(3, 4)),
                 (2100, Action::Wheel(-1)),
                 (3000, Action::Screenshot("out dir/a.ppm".into())),
+            ]
+        );
+    }
+
+    #[test]
+    fn waits_split_the_timeline() {
+        let s = parse("500 key 1 1\n0 wait ready\n300 key 2 1\n100 key 3 1\n").unwrap();
+        let a: Vec<_> = s.iter().map(|s| s.action.clone()).collect();
+        assert_eq!(
+            a,
+            [
+                Action::Key(1, true),
+                Action::WaitOutput("ready".into()),
+                Action::Key(3, true),
+                Action::Key(2, true),
             ]
         );
     }

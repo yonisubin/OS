@@ -10,6 +10,7 @@ let running = false;
 let selftest = null; // { text: "" } while a self-test runs
 let display = [0, 0]; // requested display size (0 x 0 = none)
 let screenCtx = null; // OffscreenCanvas 2D context from the page, if any
+let screenActive = false; // something other than black was drawn
 const pendingBlocks = new Set();
 let lastPersist = 0;
 
@@ -116,6 +117,7 @@ function announceDisplay() {
     screenCtx.canvas.width = width;
     screenCtx.canvas.height = height;
   }
+  screenActive = false;
   post({ type: "display", width, height });
 }
 
@@ -128,6 +130,16 @@ function drawDamage() {
     const [x, y, w, h] = rects.slice(4 * i, 4 * i + 4);
     const p = wasm.display_rect(x, y, w, h);
     const data = new Uint8ClampedArray(wasm.memory.buffer.slice(p, p + w * h * 4));
+    if (!screenActive) {
+      // Tell the page once the guest draws something (the desktop started).
+      for (let k = 0; k < data.length; k += 4 * 61) {
+        if (data[k] | data[k + 1] | data[k + 2]) {
+          screenActive = true;
+          post({ type: "display-active" });
+          break;
+        }
+      }
+    }
     if (screenCtx) screenCtx.putImageData(new ImageData(data, w, h), x, y);
     else frames.push({ x, y, w, h, data });
   }

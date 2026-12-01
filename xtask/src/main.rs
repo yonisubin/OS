@@ -1,6 +1,7 @@
 //! Rux32 build orchestrator: `cargo xtask <command>`.
 
 mod bundle;
+mod gui_test;
 mod rxc_test;
 mod scenario;
 mod utils_test;
@@ -36,6 +37,7 @@ Commands:
   --gui       Add a display, keyboard and tablet (virtio GPU and input);
               QEMU opens a window, the serial console stays in the terminal
   scenarios   Run only the shell scenarios (RUX32_SCENARIO=name to filter)
+  gui-test    Run only the graphical desktop test (rux-emu with a display)
   web [serve] [test]  Build the browser version into target/web; `serve`
               hosts it on http://127.0.0.1:8032, `test` runs the headless
               browser test (desktop and phone)
@@ -99,6 +101,10 @@ fn main() {
             println!("disk image: {}", img.display());
         }
         "test" => test(&opts),
+        "gui-test" => {
+            let (kernel, files) = build_all_files(&opts);
+            gui_test::run(&kernel, &files);
+        }
         "scenarios" => {
             if opts.emu {
                 use_emu();
@@ -405,7 +411,7 @@ pub fn build_all_files(opts: &Opts) -> (PathBuf, Vec<(String, u16, Vec<u8>)>) {
 }
 
 /// Writes an ext2 disk image containing the root file system.
-fn make_image(path: &Path, files: &[(String, u16, Vec<u8>)]) {
+pub fn make_image(path: &Path, files: &[(String, u16, Vec<u8>)]) {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as u32)
@@ -620,6 +626,8 @@ fn test(opts: &Opts) {
         }
         println!("host check: /root/persist.txt readable from the image");
     }
+    println!("==> graphical desktop (rux-emu with a display)");
+    gui_test::run(&kernel, &files);
     println!("\n==> all tests passed");
 }
 

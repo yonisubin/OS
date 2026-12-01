@@ -9,6 +9,14 @@ async function waitText(page, text, timeout) {
   await page.waitForFunction((t) => window.term && window.term.text.includes(t), text, { timeout });
 }
 
+// The page switches to the graphical screen once the guest's desktop
+// draws; wait for that, then go back to the terminal view.
+async function toTerminal(page) {
+  await page.waitForFunction(() => window.displayActive && window.display.active, null, { timeout: 180000 });
+  await page.click("#btn-view");
+  await page.waitForFunction(() => !window.display.active);
+}
+
 async function typeLine(page, line) {
   await page.click("#term");
   await page.keyboard.type(line);
@@ -24,6 +32,13 @@ async function run(name, contextOptions, { selftest }) {
   const t0 = Date.now();
   await page.goto(url);
   await waitText(page, "$ ", 180000);
+  const t1 = Date.now();
+  await page.waitForFunction(() => window.displayActive && window.display.active, null, { timeout: 180000 });
+  console.log(`[${name}] desktop shown ${((Date.now() - t1) / 1000).toFixed(1)} s after the shell prompt`);
+  await page.waitForTimeout(8000); // let the desktop and its terminal appear
+  await page.screenshot({ path: `${shots}/web-${name}-desktop.png` });
+  await page.click("#btn-view");
+  await page.waitForFunction(() => !window.display.active);
   console.log(`[${name}] booted to a shell in ${((Date.now() - t0) / 1000).toFixed(1)} s`);
 
   await typeLine(page, "echo web-ok-$((6 * 7))");
@@ -36,12 +51,13 @@ async function run(name, contextOptions, { selftest }) {
   await page.waitForTimeout(2500); // let the worker store the blocks
   await page.reload();
   await waitText(page, "$ ", 180000);
+  await toTerminal(page);
   await typeLine(page, "cat ~/web.txt");
   await waitText(page, `saved-${name}`, 60000);
   console.log(`[${name}] disk changes survived a reload`);
 
-  // Graphical screen: present, switchable, takes pointer and key input
-  // without breaking the terminal. (Pixels come with the G2 kernel driver.)
+  // Graphical screen: switchable, takes pointer and key input without
+  // breaking the terminal.
   const size = await page.evaluate(() => window.display.available && document.getElementById("screen").getBoundingClientRect());
   if (!size) throw new Error("no display device");
   await page.click("#btn-view");

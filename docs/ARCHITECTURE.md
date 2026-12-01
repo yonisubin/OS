@@ -266,6 +266,8 @@ Tests:
 | `crates/textkit` | Regex, hashes, DEFLATE/gzip, float maths (shared by programs) |
 | `tests/utils/` | Golden tests for user programs (`cargo xtask utils-test`) |
 | `xtask/` | `cargo xtask build/run/test` |
+| `kernel/src/drivers/virtio/{gpu,input}.rs`, `kernel/src/fs/{gfxdev,memfd,pty}.rs`, `kernel/src/mm/shared.rs` | Graphics devices, memfds, pseudo-terminals, shared mappings (see GUI.md) |
+| `crates/gfx`, `crates/wsproto`, `crates/vt`, `user/gui` | Drawing and fonts, window protocol, terminal emulation, the window server, desktop and applications (see GUI.md) |
 
 ## Planned subsystems
 

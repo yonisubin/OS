@@ -31,7 +31,7 @@ The working name is **Rux32**; it can be renamed later.
 9. **Easy to install and try, including on mobile.** Each release ships ready-made downloads with a one-line installer. A **web version** runs Rux32 in any browser, including phones, with nothing to install. See §11.
 
 **Non-goals (v1)**
-- POSIX certification, a GUI, and real hardware drivers.
+- POSIX certification, a GUI (added later, see GUI.md), and real hardware drivers.
 - Full Rust language support in `rxc`. Traits, generics, and lifetimes are limited; see §6.
 - Networking. It is a stretch milestone.
 
@@ -288,6 +288,18 @@ Phase 2 (a complete basic system, then networking):
 | N1 sockets and Unix-domain sockets | Done |
 | N2–N6 networking (virtio-net, IPv4/UDP/TCP, DHCP/DNS, tools, emulator gateway) | Planned |
 | N7 TLS in the guest | Stretch |
+
+Graphical desktop (see [GUI_PLAN.md](GUI_PLAN.md) and [GUI.md](GUI.md)):
+
+| Milestone | Status |
+|---|---|
+| G1 virtio GPU, keyboard and tablet in rux-emu; QEMU `--gui`; browser screen | Done |
+| G2 kernel GPU and input drivers, `/dev/fb0`, `/dev/input`, shared mappings | Done |
+| G3 memfd (Unix sockets come from N1) | Done |
+| G4 drawing library, window protocol, toolkit | Done |
+| G5 window server and desktop, started by init | Done |
+| G6 pseudo-terminals and applications (terminal, files, editor, monitor, viewer) | Done |
+| G7 browser and phone support, tests, documentation | Done |
 
 Where the work differs from the plan:
 - **SBI.** `rux-emu` implements the SBI itself instead of running OpenSBI.

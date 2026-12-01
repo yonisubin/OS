@@ -1,21 +1,58 @@
-# Rux32 graphics
+# Rux32 graphical desktop
 
-Rux32 is getting a graphical desktop: a framebuffer and input devices, a
-window server in user space, a toolkit and apps. The plan and milestones
-(G1–G7) are in [GUI_PLAN.md](GUI_PLAN.md). This page describes what exists.
+Rux32 boots into a graphical desktop whenever the machine has a display.
+It works in QEMU (`cargo xtask run --gui`), in `rux-emu` and in the browser
+version. The serial console keeps its shell either way.
 
-## Status
+![The Rux32 desktop](screenshot-desktop.png)
 
-| Milestone | Status |
+The design and milestones (G1–G7) are in [GUI_PLAN.md](GUI_PLAN.md).
+
+## Using it
+
+- **Starting:** `init` starts the window server `wsd` when `/dev/fb0` exists. The boot argument `init.gui=0` turns this off. You can also run `wsd &` by hand from the console shell.
+- **Desktop:** double-click an icon to start an application, or use the **Rux32** menu in the panel. The panel lists the open windows: click one to focus it, or click the focused one to minimize it. The clock is on the right.
+- **Windows:**
+  - Drag the title bar to move a window. Double-click it, or press the square button, to maximize.
+  - Drag the bottom-right corner, or the right or bottom edge, to resize.
+  - The buttons on the right of the title bar close, maximize and minimize.
+- **Keyboard:**
+  - Alt+Tab switches windows and Alt+F4 closes the focused one.
+  - Ctrl+Alt+T opens a terminal. The Windows/Meta key opens the menu.
+- **Terminals** log in as the boot's autologin user (`cargo xtask run` and the tests use `root`, the browser uses `user`). Without autologin, they show a login prompt.
+- **Browser:** the page switches to the **Screen** view when the desktop starts. The **Terminal** button switches back to the serial console. On phones:
+  - tap to click, drag to drag, and long-press to right-click;
+  - the ⌨ key-bar button shows the keyboard.
+
+### Applications
+
+| Program | What it does |
 |---|---|
-| G1 — devices in rux-emu, QEMU `--gui`, browser screen | Done |
-| G2 — kernel drivers (`/dev/fb0`, `/dev/input/event*`), shared mappings | Next |
-| G3–G7 | Not started |
+| `term` | Terminal emulator (VT100/xterm subset: colours, scroll regions, alternate screen). Scroll back with the wheel or Shift+PageUp/PageDown. `term prog args` runs a program instead of a shell. |
+| `files` | File manager. Double-click opens folders, shows images in `imgview`, edits text in `textpad` and runs programs in `term`. Backspace goes up a folder. |
+| `textpad` | Text editor with line numbers and auto-indent. Ctrl+S saves, Ctrl+O opens, Ctrl+N starts a new file. |
+| `sysmon` | CPU and memory graphs, load average and the process list (from `/proc`). **End process** sends SIGTERM. |
+| `imgview` | Shows PPM, PGM and BMP images scaled to fit. Try `/usr/share/images/hills.ppm`. |
+| `life` | Conway's Game of Life. Click cells to toggle them. Space pauses, N steps, R randomizes, C clears. |
+| `about` | System information. |
+| `fbtest`, `guitest` | Device test pattern and input event dump; tests of the kernel features the GUI uses. |
 
-## Hardware
+## Architecture
 
-Rux32 uses the standard virtio devices, so QEMU and rux-emu look the same
-to the kernel:
+```
+ apps (term, files, textpad, ...)  ── user/gui toolkit ── crates/gfx (drawing, fonts)
+        │ Unix socket /run/wsd.sock: crates/wsproto messages + memfd window buffers
+        ▼
+ wsd (window server) ── mmap /dev/fb0, FBIO_FLUSH ── read/poll /dev/input/event*
+        ▼                                                    ▲
+ kernel: virtio-gpu driver ───────────────────────── virtio-input driver
+        ▼                                                    ▲
+ QEMU virtio-gpu / rux-emu GPU ──► QEMU window, browser canvas, PPM screenshot
+```
+
+### Devices (G1, G2)
+
+Rux32 uses the standard virtio devices, so QEMU and rux-emu look the same to the kernel.
 
 | Device | virtio id | rux-emu slot (address, IRQ) | QEMU option |
 |---|---|---|---|
@@ -23,48 +60,111 @@ to the kernel:
 | Keyboard | 18 | `0x1000_3000`, IRQ 3 | `-device virtio-keyboard-device` |
 | Tablet (absolute pointer) | 18 | `0x1000_4000`, IRQ 4 | `-device virtio-tablet-device` |
 
-The block device stays in slot 0 (`0x1000_1000`, IRQ 1) on rux-emu. QEMU
-fills slots from the top (`0x1000_8000` first), so drivers must find
-devices through the device tree and their device ids, never by address.
+QEMU fills virtio slots from the top, so the kernel finds devices through the device tree and their ids, never by address.
 
-### GPU (`emu/core/src/gpu.rs`)
+**Kernel:**
+- **GPU driver** (`kernel/src/drivers/virtio/gpu.rs`):
+  - Creates one framebuffer resource on scanout 0. Its pages form a `SharedPages` object.
+  - `flush` sends `TRANSFER_TO_HOST_2D` and `RESOURCE_FLUSH` as one batch.
+  - It also drives the hardware cursor.
+  - The size is the host's display, capped at 1280×800. The boot argument `fb=WxH` sets a smaller one.
+- **Input driver** (`input.rs`): queues Linux evdev events per device.
+- **Device files** (`kernel/src/fs/gfxdev.rs`):
+  - `/dev/fb0`:
+    - ioctls (`abi::fb`): `FBIO_GET_INFO`, `FBIO_FLUSH(rect)`, `FBIO_CURSOR_IMAGE`, `FBIO_CURSOR_MOVE`;
+    - `read`/`write`;
+    - `mmap(MAP_SHARED)`.
+  - `/dev/input/eventN`:
+    - 16-byte `input_event` records;
+    - `poll`;
+    - `EVIOCGNAME` and `EVIOCGABS`.
+- **Shared mappings** (`kernel/src/mm/shared.rs`, `aspace.rs`):
+  - Objects that provide pages (the framebuffer, memfds) and `MAP_SHARED|MAP_ANONYMOUS` memory are mapped as `Shared` VMAs.
+  - `fork` shares those pages instead of copying them on write.
 
-The 2D command set: `GET_DISPLAY_INFO` (one scanout),
-`RESOURCE_CREATE_2D` (32-bit formats), `RESOURCE_UNREF`,
-`RESOURCE_ATTACH_BACKING`/`DETACH_BACKING` (scattered guest pages),
-`SET_SCANOUT`, `TRANSFER_TO_HOST_2D` and `RESOURCE_FLUSH`, plus the cursor
-queue (`UPDATE_CURSOR`, `MOVE_CURSOR`, 64×64 with alpha). Requests complete
-at once, so fences are signalled in the response. 3D (virgl), EDID and
-blobs are not offered.
+**rux-emu** (`emu/core/src/{virtio,gpu,input}.rs`):
+- **GPU:** implements the 2D command set:
+  - `GET_DISPLAY_INFO`;
+  - resources with scattered backing;
+  - scanout, transfer and flush;
+  - the cursor queue.
+- **Damage:** it records damaged rectangles, so front ends redraw only what changed.
+- **Options:**
+  - `--display WxH` adds the devices;
+  - `--input-script FILE` plays timed input (`key`, `type`, `move`, `button`, `click`, `wheel`, `screenshot`, and `wait TEXT`, which pauses until the console prints TEXT);
+  - `--screenshot FILE` saves the screen as a PPM image when the machine stops.
 
-The screen is kept as `0x00RRGGBB` pixels. Flushes record the changed
-rectangles (damage), and front ends redraw only those.
+### IPC (G3)
 
-### Input (`emu/core/src/input.rs`)
+- **`memfd_create`** (279): anonymous growable memory files that can be read, written, truncated and mapped shared (`kernel/src/fs/memfd.rs`, `ulib::shm::SharedMem`).
+- **Unix-domain stream sockets** with `SCM_RIGHTS` come from the socket layer (N1, `kernel/src/net`). `gui::conn` wraps them for the window system.
 
-Linux evdev events (`type`, `code`, `value`) with the usual config space:
-`ID_NAME`, `ID_DEVIDS`, `EV_BITS` and `ABS_INFO`. The keyboard reports
-`EV_KEY` codes 1–248. The tablet reports `ABS_X`/`ABS_Y` in 0–32767,
-`BTN_LEFT`/`RIGHT`/`MIDDLE` and `REL_WHEEL`. Events wait in the device
-until the driver offers buffers; events sent before the driver is ready are
-dropped.
+### Protocol (G4, `crates/wsproto`)
 
-## Running
+- **Framing:** every message is a header (`u16` kind, `u16` 0, `u32` length) followed by a little-endian payload.
+- **Window pixels:** they live in a memfd that is sent with `CreateWindow` and `SetBuffer`. Each window is `w × h` `0x00RRGGBB` words. The receiver takes the descriptors in message order.
 
-- **QEMU:** `cargo xtask run --gui` opens a QEMU window for the screen;
-  the serial console stays in the terminal.
-- **rux-emu:** `rux-emu --display 800x600 ...` adds the devices. There is
-  no window yet. For tests and scripting:
-  - `--input-script FILE` plays timed input: `key`, `type`, `move`,
-    `button`, `click`, `wheel` and `screenshot` steps
-    (format in `emu/core/src/script.rs`);
-  - `--screenshot FILE` saves the screen as a PPM image when the machine
-    stops.
-- **Browser:** the page boots with a display (800×600, or 640×480 on
-  phones). The **Screen** button switches between the terminal and the
-  screen. Mouse, touch, wheel and keyboard (by physical key, or by
-  character for on-screen keyboards) go to the virtio keyboard and tablet.
-  The worker draws changed rectangles straight into an `OffscreenCanvas`,
-  or posts them to the page where that is not supported.
+| Direction | Messages |
+|---|---|
+| client → server | `Hello`, `CreateWindow{id,x,y,w,h,flags,title}`, `SetBuffer{id,w,h}`, `Damage{id,rects}`, `SetTitle`, `DestroyWindow`, `MoveWindow`, panel only: `Activate{wid}`, `Minimize{wid}` |
+| server → client | `Welcome{width,height}`, `Created{id,wid}`, `Configure{id,w,h}` (resize request), `Key{code,state,modifiers,ch}`, `Pointer{kind,x,y,button,buttons,wheel}`, `Focus`, `CloseRequest`, panel only: `WindowList`, `Hotkey` |
 
-Until the G2 kernel driver exists, the screen stays black.
+**Window flags:**
+- `DECORATED`: server-drawn title bar and border.
+- `RESIZABLE`.
+- `PANEL`: always on top. It gets the window list and hotkeys.
+- `BACKGROUND`: always at the bottom.
+- `POPUP`: undecorated and on top. The server sends it `Focus(false)` when you click elsewhere.
+
+Pointer coordinates are relative to the window's content area. Key events carry the Linux key code and the character it produces (US layout, `wsproto::keymap`).
+
+### Window server (G5, `user/gui/src/bin/wsd.rs`)
+
+- **Compositing:**
+  - wsd keeps the windows in z-order and records damaged screen rectangles.
+  - For each damaged rectangle it draws the cached background, then each window's shadow, frame, title bar and content. It draws straight into the mapped framebuffer, then flushes that rectangle.
+  - Moving the pointer only moves the hardware cursor, so nothing is repainted.
+  - Pointer motion is coalesced: each pass of the main loop handles one move.
+- **Dead clients:** when a client disconnects, its windows go away.
+- **Errors:** wsd ignores SIGPIPE, and it drops messages to clients that stop reading.
+
+### Toolkit (`user/gui`, `crates/gfx`, `crates/vt`)
+
+- **`gfx`:**
+  - canvases with clipping and translation, fills, gradients, rounded rectangles, lines, shadows, blits (opaque, alpha, scaled);
+  - damage lists;
+  - PPM, PGM and BMP decoding;
+  - antialiased bitmap fonts. `MONO` is 8×16; `SANS`, `SANS_BOLD` and `SANS_LARGE` are proportional. They are generated from the DejaVu fonts by `crates/gfx/fontgen.py`.
+- **`gui`:**
+  - `Display` (connection, event waiting with extra descriptors), `Window` (shared-memory pixels, `present`, `resize`);
+  - widgets: `Button`, `TextField`, `ListView` with a scroll bar, `Menu`;
+  - the theme, the application list and its icons.
+- **`vt`:** the terminal model used by `term`, tested on the host.
+
+### Pseudo-terminals (G6)
+
+- **Opening:** opening `/dev/ptmx` creates a master and a slave `/dev/pts/N` (`kernel/src/fs/pty.rs`).
+- **Line discipline:** the slave uses the same line discipline as the console. Its output goes to the master instead of the UART.
+- **ioctls:** `TIOCGPTN` gives the slave's number. `TIOCSWINSZ` on either side sets the size and sends `SIGWINCH`.
+- **Closing:** closing the master hangs up the slave's session.
+
+## Tests
+
+- **Host:** `cargo test -p rux-emu-core -p gfx -p wsproto -p vt`.
+  - Device-level virtqueue tests of the GPU and input devices.
+  - Drawing, fonts and images.
+  - Protocol round trips.
+  - Terminal emulation.
+- **`guitest`** (in the guest) checks:
+  - shared memory across `fork`;
+  - memfds;
+  - descriptor passing;
+  - listening sockets with `poll`;
+  - the graphics devices.
+- **`cargo xtask gui-test`** (also the last stage of `cargo xtask test`) boots rux-emu with a 640×480 display and:
+  - checks that init started wsd;
+  - runs `guitest`;
+  - types a command into the GUI terminal and checks its effect from the serial console;
+  - opens About from the panel menu with the mouse;
+  - checks the final screenshot for the panel, a terminal and the About window.
+- **The browser test** (`cargo xtask web test`) checks that the page switches to the desktop, and that the Screen and Terminal views both work.

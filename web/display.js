@@ -158,19 +158,60 @@ const RuxDisplay = (() => {
     } else {
       ctx = canvas.getContext("2d");
     }
+    // Touch: a tap clicks, dragging drags with the left button, and a long
+    // press (half a second without moving) is a right click.
+    let touch = null; // { x, y, timer, dragging, done }
+    const button = (b, down) => worker.postMessage({ type: "button", button: b, down });
     canvas.addEventListener("pointerdown", (e) => {
       e.preventDefault();
       canvas.setPointerCapture(e.pointerId);
       pointer(e);
-      worker.postMessage({ type: "button", button: BUTTONS[e.button] ?? 0x110, down: true });
-      // Keyboard focus; not on touch, where it would pop up the soft keyboard.
+      if (e.pointerType === "touch") {
+        if (touch) clearTimeout(touch.timer);
+        touch = { x: e.clientX, y: e.clientY, dragging: false, done: false };
+        touch.timer = setTimeout(() => {
+          if (touch && !touch.dragging) {
+            touch.done = true;
+            button(0x111, true);
+            button(0x111, false);
+          }
+        }, 500);
+        return;
+      }
+      button(BUTTONS[e.button] ?? 0x110, true);
+      // Keyboard focus for mouse users.
       if (e.pointerType === "mouse") focus();
     });
     canvas.addEventListener("pointerup", (e) => {
       pointer(e);
-      worker.postMessage({ type: "button", button: BUTTONS[e.button] ?? 0x110, down: false });
+      if (e.pointerType === "touch" && touch) {
+        clearTimeout(touch.timer);
+        if (!touch.done) {
+          if (!touch.dragging) button(0x110, true);
+          button(0x110, false);
+        }
+        touch = null;
+        return;
+      }
+      button(BUTTONS[e.button] ?? 0x110, false);
+    });
+    canvas.addEventListener("pointercancel", () => {
+      if (touch) {
+        clearTimeout(touch.timer);
+        if (touch.dragging) button(0x110, false);
+        touch = null;
+      }
     });
     canvas.addEventListener("pointermove", (e) => {
+      if (e.pointerType === "touch" && touch && !touch.done) {
+        if (!touch.dragging && Math.hypot(e.clientX - touch.x, e.clientY - touch.y) > 8) {
+          touch.dragging = true;
+          clearTimeout(touch.timer);
+          button(0x110, true);
+        }
+        if (touch.dragging) pointer(e);
+        return;
+      }
       if (e.pointerType === "mouse" || e.buttons) pointer(e);
     });
     canvas.addEventListener("contextmenu", (e) => e.preventDefault());

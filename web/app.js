@@ -26,6 +26,12 @@ worker.onmessage = (e) => {
     if (m.type === "display") btnView.hidden = !RuxDisplay.available;
     return;
   }
+  if (m.type === "display-active") {
+    // The guest's desktop is up: show it, unless the user picked a view.
+    window.displayActive = true;
+    if (!userPickedView) showScreen(true);
+    return;
+  }
   switch (m.type) {
     case "output": term.write(m.data); break;
     case "status": setStatus(m.text, m.kind); break;
@@ -121,6 +127,11 @@ kbd.addEventListener("input", () => {
 document.getElementById("keys").addEventListener("click", (e) => {
   const b = e.target.closest("button");
   if (!b) return;
+  if (b.dataset.action === "kbd") {
+    if (document.activeElement === kbd) kbd.blur();
+    else focusInput();
+    return;
+  }
   if (RuxDisplay.active) {
     ctrlBtn.classList.toggle("on", RuxDisplay.keyBar(b));
   } else if (b.dataset.mod === "ctrl") {
@@ -135,14 +146,21 @@ document.getElementById("keys").addEventListener("click", (e) => {
 });
 
 // ---- buttons ----
+let userPickedView = false;
+const coarse = window.matchMedia && window.matchMedia("(pointer: coarse)").matches;
 function showScreen(on) {
   screenWrap.hidden = !on;
   RuxDisplay.show(on);
   btnView.textContent = on ? "Terminal" : "Screen";
   btnView.classList.toggle("on", on);
-  focusInput();
+  // On touch screens focusing would pop up the soft keyboard over the
+  // screen; the key bar's keyboard button does that on request.
+  if (!(on && coarse)) focusInput();
 }
-btnView.addEventListener("click", () => showScreen(!RuxDisplay.active));
+btnView.addEventListener("click", () => {
+  userPickedView = true;
+  showScreen(!RuxDisplay.active);
+});
 window.showScreen = showScreen; // for automated tests
 
 btnSelftest.addEventListener("click", () => {

@@ -172,6 +172,8 @@ fn main() {
     let mut out = std::io::stdout();
     let mut ctrl_a = false;
     let mut next_step = 0; // scripts keep their timeline across reboots
+    let mut base_ms = 0u64; // start of the current stretch (after a `wait`)
+    let mut console_tail: Vec<u8> = Vec::new();
     'boot: loop {
         let cfg = Config {
             kernel: kernel.clone(),
@@ -209,7 +211,17 @@ fn main() {
         loop {
             // Scripted input that is due.
             let now_ms = start.elapsed().as_millis() as u64;
-            while let Some(s) = steps.get(next_step).filter(|s| s.at_ms <= now_ms) {
+            while let Some(s) = steps.get(next_step).filter(|s| base_ms + s.at_ms <= now_ms) {
+                if let script::Action::WaitOutput(text) = &s.action {
+                    let found = console_tail
+                        .windows(text.len().max(1))
+                        .any(|w| w == text.as_bytes());
+                    if !found {
+                        break;
+                    }
+                    console_tail.clear();
+                    base_ms = now_ms;
+                }
                 if let Some(path) = script::apply(&mut m, &s.action) {
                     shoot(&m, &path);
                 }
@@ -261,6 +273,16 @@ fn main() {
             let state = m.run(200_000, mono, real);
             let o = m.take_output();
             if !o.is_empty() {
+                if steps
+                    .iter()
+                    .any(|s| matches!(s.action, script::Action::WaitOutput(_)))
+                {
+                    console_tail.extend_from_slice(&o);
+                    let len = console_tail.len();
+                    if len > 8192 {
+                        console_tail.drain(..len - 8192);
+                    }
+                }
                 let _ = out.write_all(&o);
                 let _ = out.flush();
             }
@@ -272,8 +294,11 @@ fn main() {
                 RunState::Idle { wake_at_ns } => {
                     let now = start.elapsed().as_nanos() as u64;
                     let mut wake = wake_at_ns;
-                    if let Some(s) = steps.get(next_step) {
-                        wake = wake.min(s.at_ms * 1_000_000);
+                    if let Some(s) = steps
+                        .get(next_step)
+                        .filter(|s| !matches!(s.action, script::Action::WaitOutput(_)))
+                    {
+                        wake = wake.min((base_ms + s.at_ms) * 1_000_000);
                     }
                     let d = Duration::from_nanos(wake.saturating_sub(now).min(50_000_000));
                     // Sleep until the next timer event or keyboard input.

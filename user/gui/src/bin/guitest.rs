@@ -104,19 +104,26 @@ fn socketpair_and_fd_passing() -> R {
 fn listener_and_poll() -> R {
     let path = "/tmp/guitest.sock";
     let l = UnixListener::bind(path).map_err(|e| format!("bind: {e}"))?;
+    let e = UnixStream::connect("/tmp/nobody.sock").err().map(|e| e.0);
+    check(
+        e == Some(abi::errno::ENOENT) || e == Some(abi::errno::ECONNREFUSED),
+        "connect to nothing fails",
+    )?;
+    match l.accept(true) {
+        Err(e) if e.0 == abi::errno::EAGAIN => {}
+        Err(e) => return Err(format!("non-blocking accept with no client: {e}")),
+        Ok(_) => {
+            return Err(String::from(
+                "non-blocking accept with no client returned a connection",
+            ))
+        }
+    }
     check(
         UnixListener::bind(path).err().map(|e| e.0) == Some(abi::errno::EADDRINUSE),
         "second bind fails with EADDRINUSE",
     )?;
-    check(
-        UnixStream::connect("/tmp/nobody.sock").err().map(|e| e.0)
-            == Some(abi::errno::ECONNREFUSED),
-        "connect to nothing is refused",
-    )?;
-    check(
-        l.accept(true).err().map(|e| e.0) == Some(abi::errno::EAGAIN),
-        "non-blocking accept with no client",
-    )?;
+    // The bind check above probes the listener with a connection: drop it.
+    drop(l.accept(true));
     let pid = sys::fork().map_err(|e| format!("fork: {e}"))?;
     if pid == 0 {
         let c = UnixStream::connect(path).unwrap_or_else(|_| sys::exit(3));

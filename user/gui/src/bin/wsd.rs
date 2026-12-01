@@ -1074,6 +1074,8 @@ pub fn main() -> i32 {
             return 1;
         }
     };
+    // Any user's programs may open windows.
+    let _ = fs::chmod(wsproto::SOCKET_PATH, 0o666);
     let _ = listener.accept(true); // makes the listener non-blocking
     let inputs = InputDevice::open_all();
     let (sw, sh) = (fb.width() as i32, fb.height() as i32);

@@ -83,4 +83,8 @@ Each ends with `cargo xtask test` green on QEMU and `rux-emu`, and docs updated.
 
 ## Progress
 
-G1 is done (see [GUI.md](GUI.md)). Next: G2.
+All milestones G1–G7 are done; see [GUI.md](GUI.md). Differences from this plan:
+- Unix-domain sockets came from the default branch's socket layer (N1) instead of this track's own G3 implementation; G3 kept `memfd_create`.
+- Socket path: `/run/wsd.sock`. GUI programs are named `textpad` and `imgview` (the text-mode `edit` and `view` already existed).
+- The GUI test is `cargo xtask gui-test` (also part of `cargo xtask test`) instead of a shell scenario.
+- The fonts are generated from DejaVu (Bitstream Vera license) rather than unscii.
