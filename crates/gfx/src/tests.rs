@@ -85,6 +85,10 @@ fn text_draws_inside_its_box() {
         .all(|&(x, y)| (2..2 + w as usize).contains(&x) && (2..18).contains(&y)));
     // Unknown characters fall back to '?'.
     assert_eq!(f.advance('\u{4e2d}'), f.advance('?'));
+    // Non-ASCII glyphs are found (the table must be sorted).
+    for ch in ['…', '•', '×', '▲', '✓', '█'] {
+        assert_ne!(f.glyph(ch).1, f.glyph('?').1, "{ch}");
+    }
     assert!(f.fit("Hello world", f.width("Hello")) == 5);
 }
 

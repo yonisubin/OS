@@ -11,7 +11,7 @@ from PIL import Image, ImageDraw, ImageFont
 FONTS = sys.argv[1] if len(sys.argv) > 1 else "/usr/share/fonts/truetype/dejavu"
 OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "src", "fontdata.rs")
 # Printable ASCII plus a few symbols the UI uses.
-CHARS = [chr(c) for c in range(32, 127)] + ["·", "•", "…", "×", "▲", "▼", "◀", "▶", "✓", "°", "█", "░"]
+CHARS = [chr(c) for c in range(32, 127)] + ["·", "•", "…", "×", "▲", "▼", "◀", "▶", "✓", "°", "█", "░", "—", "–", "←", "→", "↑", "↓"]
 
 # (Rust name, file, pixel size, cell height, fixed advance or None)
 SPECS = [
@@ -59,7 +59,7 @@ def main():
         base, glyphs = render(os.path.join(FONTS, file), size, height, fixed)
         bitmap = bytearray()
         entries = []
-        for ch, adv, data in glyphs:
+        for ch, adv, data in sorted(glyphs, key=lambda g: ord(g[0])):
             entries.append((ord(ch), adv, len(bitmap)))
             bitmap += data
         out.append(f"pub static {name}: FontData = FontData {{")
