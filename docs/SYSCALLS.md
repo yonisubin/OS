@@ -76,12 +76,28 @@ Calling convention: `ecall` from U-mode, number in `a7`, arguments in `a0`–`a5
 | 176 | getgid | implemented |
 | 177 | getegid | implemented |
 | 179 | sysinfo | implemented |
+| 198 | socket | implemented |
+| 199 | socketpair | implemented |
+| 200 | bind | implemented |
+| 201 | listen | implemented |
+| 202 | accept | implemented |
+| 203 | connect | implemented |
+| 204 | getsockname | implemented |
+| 205 | getpeername | implemented |
+| 206 | sendto | implemented |
+| 207 | recvfrom | implemented |
+| 208 | setsockopt | implemented |
+| 209 | getsockopt | implemented |
+| 210 | shutdown | implemented |
+| 211 | sendmsg | implemented |
+| 212 | recvmsg | implemented |
 | 214 | brk | implemented |
 | 215 | munmap | implemented |
 | 220 | clone | implemented |
 | 221 | execve | implemented |
 | 222 | mmap | implemented |
 | 226 | mprotect | implemented |
+| 242 | accept4 | implemented |
 | 260 | wait4 | implemented |
 | 261 | prlimit64 | implemented |
 | 276 | renameat2 | implemented |
@@ -96,3 +112,4 @@ Notes:
 - `prlimit64` reports limits but only the descriptor-table size (256) is enforced.
 - `setpriority`: niceness scales the scheduler time slice (default 2 ticks; nice ≥ 10 gets 1 tick, nice -20 gets 4).
 - `utimensat` stores only the modification time.
+- Sockets (N1): `AF_UNIX` stream and datagram sockets, including abstract names and `SCM_RIGHTS` descriptor passing. `AF_INET` returns `EAFNOSUPPORT` until the network stack lands (N2-N4).

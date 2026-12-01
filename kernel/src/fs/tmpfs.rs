@@ -224,7 +224,7 @@ impl Inode for TmpInode {
         let node = match mode & S_IFMT {
             S_IFDIR => Node::Dir(BTreeMap::new()),
             S_IFREG => Node::File(Vec::new()),
-            S_IFCHR | S_IFBLK | S_IFIFO => Node::Special,
+            S_IFCHR | S_IFBLK | S_IFIFO | S_IFSOCK => Node::Special,
             _ => return Err(Errno::EINVAL),
         };
         let child = self.new_child(mode, rdev, uid, gid, node);

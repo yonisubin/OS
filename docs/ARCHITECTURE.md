@@ -229,6 +229,17 @@ Tests:
 - **Other new tools:** `useradd`, `userdel`, `groupadd`, `groups`, `id` (rewritten with names and groups), `whoami`, `who`, `last`. Their code shares the `apps::users` module.
 - **Tests:** scenario `11-users.txt` creates a user, sets a password through the no-echo prompt, and exercises `su` (right and wrong password), `sudo`, permission errors, `login` and `userdel`.
 
+## N1: sockets and Unix-domain sockets
+
+- **Sockets are files.** `kernel/src/net/socket.rs` defines `Socket`, an inode whose operations dispatch to a protocol, so `read`, `write`, `poll` and `close` work as for any descriptor. `kernel/src/syscall/net.rs` implements `socket`, `socketpair`, `bind`, `listen`, `accept4`, `connect`, `sendto`/`recvfrom`, `sendmsg`/`recvmsg`, `shutdown`, `getsockname`/`getpeername` and `get`/`setsockopt` (`SO_REUSEADDR`, `SO_RCVTIMEO`, `SO_ERROR`, `SO_TYPE`, `TCP_NODELAY`, ...).
+- **Unix sockets** (`kernel/src/net/unix.rs`):
+  - A stream connection is two byte channels, one per direction, each with a 64 KiB buffer.
+  - Passed descriptors (`SCM_RIGHTS`) travel with the stream offset at which they were sent.
+  - Datagram sockets each have a message queue.
+  - Binding a path creates an `S_IFSOCK` node in the file system; `@name` addresses use the abstract namespace. A global table maps bound names to sockets.
+- **`ulib::net`:** raw wrappers, an `Addr` type, `Stream`/`Listener`, and `send_fds`/`recv_fds`.
+- **Tests:** the selftest case `unix_sockets` covers a socketpair echo, a path server with `poll` on the listener, `EADDRINUSE`, abstract datagrams with sender addresses, and descriptor passing.
+
 ## Source map
 
 | Path | Purpose |

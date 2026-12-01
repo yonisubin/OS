@@ -12,6 +12,7 @@ pub mod env;
 pub mod fs;
 pub mod heap;
 pub mod io;
+pub mod net;
 pub mod process;
 pub mod signal;
 pub mod sys;

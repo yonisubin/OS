@@ -220,6 +220,120 @@ fn shell_scripts() -> Result<(), String> {
     Ok(())
 }
 
+fn unix_sockets() -> Result<(), String> {
+    use abi::net::*;
+    use ulib::net::{self as net, Addr};
+    // socketpair: echo through a child.
+    let [a, b] = err(net::socketpair(AF_UNIX, SOCK_STREAM), "socketpair")?;
+    match err(sys::fork(), "fork")? {
+        0 => {
+            let _ = sys::close(a);
+            let mut buf = [0u8; 64];
+            let n = sys::read(b, &mut buf).unwrap_or(0);
+            let _ = io::write_all(b, &buf[..n]);
+            process::exit(0);
+        }
+        pid => {
+            let _ = sys::close(b);
+            err(io::write_all(a, b"ping"), "write")?;
+            let mut buf = [0u8; 8];
+            let n = err(sys::read(a, &mut buf), "read")?;
+            check(&buf[..n] == b"ping", "socketpair echo")?;
+            let _ = sys::close(a);
+            err(process::wait(pid), "wait")?;
+        }
+    }
+    // A server on a path, a client connecting to it, poll on accept.
+    let path = format!("{DIR}/sock");
+    let addr = Addr::Unix(path.clone());
+    let lst = err(net::Listener::bind(&addr), "bind")?;
+    check(
+        fs::stat(&path).is_ok_and(|s| s.mode & abi::mode::S_IFMT == abi::mode::S_IFSOCK),
+        "socket node",
+    )?;
+    check(
+        net::Listener::bind(&addr).err() == Some(Errno(abi::errno::EADDRINUSE)),
+        "EADDRINUSE",
+    )?;
+    let pid = match err(sys::fork(), "fork")? {
+        0 => {
+            let ok = (|| -> SysResult<()> {
+                let s = net::Stream::connect(&addr)?;
+                s.write_all(b"hello from client")?;
+                let _ = net::shutdown(s.0, SHUT_WR);
+                let reply = s.read_to_end()?;
+                if reply == b"HELLO FROM CLIENT" {
+                    Ok(())
+                } else {
+                    Err(Errno(abi::errno::EIO))
+                }
+            })()
+            .is_ok();
+            process::exit(if ok { 0 } else { 1 });
+        }
+        pid => pid,
+    };
+    let mut p = [abi::poll::PollFd {
+        fd: lst.0,
+        events: abi::poll::POLLIN,
+        revents: 0,
+    }];
+    check(
+        err(sys::poll(&mut p, 5000), "poll")? == 1,
+        "poll on listener",
+    )?;
+    let (conn, _) = err(lst.accept(), "accept")?;
+    let msg = err(conn.read_to_end(), "read")?;
+    check(msg == b"hello from client", "server read")?;
+    err(conn.write_all(&msg.to_ascii_uppercase()), "write")?;
+    drop(conn);
+    let st = err(process::wait(pid), "wait")?;
+    check(st == 0, "client status")?;
+    drop(lst);
+    err(fs::remove_file(&path), "unlink socket")?;
+    // Datagrams with addresses, and passing a file descriptor.
+    let d1 = err(net::socket(AF_UNIX, SOCK_DGRAM, 0), "socket")?;
+    let d2 = err(net::socket(AF_UNIX, SOCK_DGRAM, 0), "socket")?;
+    err(
+        net::bind(d1, &Addr::Unix(String::from("@selftest-d1"))),
+        "bind abstract",
+    )?;
+    err(
+        net::bind(d2, &Addr::Unix(String::from("@selftest-d2"))),
+        "bind abstract",
+    )?;
+    err(
+        net::send_to(
+            d2,
+            b"dgram",
+            Some(&Addr::Unix(String::from("@selftest-d1"))),
+            0,
+        ),
+        "sendto",
+    )?;
+    let mut buf = [0u8; 16];
+    let (n, from) = err(net::recv_from(d1, &mut buf, 0), "recvfrom")?;
+    check(
+        &buf[..n] == b"dgram" && from == Some(Addr::Unix(String::from("@selftest-d2"))),
+        "datagram and sender",
+    )?;
+    let [x, y] = err(net::socketpair(AF_UNIX, SOCK_STREAM), "socketpair")?;
+    let fp = format!("{DIR}/passed");
+    err(fs::write(&fp, b"via SCM_RIGHTS"), "create")?;
+    let f = err(fs::File::open(&fp), "open")?;
+    err(net::send_fds(x, b"f", &[f.fd()]), "sendmsg")?;
+    drop(f);
+    let (n, fds) = err(net::recv_fds(y, &mut buf, 4), "recvmsg")?;
+    check(n == 1 && fds.len() == 1, "received a descriptor")?;
+    let got = err(io::read_to_end(fds[0]), "read passed fd")?;
+    check(got == b"via SCM_RIGHTS", "passed file contents")?;
+    for fd in [d1, d2, x, y, fds[0]] {
+        let _ = sys::close(fd);
+    }
+    err(fs::remove_file(&fp), "unlink")?;
+    Ok(())
+}
+
 fn broken_pipe() -> Result<(), String> {
     let [r, w] = err(sys::pipe(), "pipe")?;
     let _ = sys::close(r);
@@ -398,6 +512,7 @@ const TESTS: &[Test] = &[
     ("broken_pipe", broken_pipe),
     ("poll_pipe", poll_pipe),
     ("shell_scripts", shell_scripts),
+    ("unix_sockets", unix_sockets),
     ("system_info", system_info),
     ("signal_handlers", signal_handlers),
     ("segfault_kills_child", segfault_kills_child),
