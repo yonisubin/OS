@@ -3,8 +3,8 @@
 mod fs;
 mod misc;
 mod net;
-mod shm;
 mod proc;
+mod shm;
 
 use crate::arch::riscv32::trap::TrapFrame;
 use crate::error::{Errno, KResult};

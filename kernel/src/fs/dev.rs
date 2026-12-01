@@ -19,6 +19,7 @@ pub const DEV_FULL: u32 = mkdev(1, 7);
 pub const DEV_TTY: u32 = mkdev(5, 0);
 pub const DEV_CONSOLE: u32 = mkdev(5, 1);
 pub const DEV_TTY0: u32 = mkdev(4, 0);
+pub const DEV_PTMX: u32 = mkdev(5, 2);
 
 static BLOCK_DEVICES: SpinLock<Vec<(u32, Arc<dyn Inode>)>> = SpinLock::new(Vec::new());
 
@@ -52,6 +53,8 @@ pub fn open_device(rdev: u32) -> KResult<Arc<dyn Inode>> {
         DEV_RANDOM | DEV_URANDOM => Arc::new(Random),
         DEV_FULL => Arc::new(Full),
         DEV_TTY | DEV_CONSOLE | DEV_TTY0 => crate::tty::console_tty(),
+        DEV_PTMX => return super::pty::open_master(),
+        _ if rdev >> 8 == super::pty::PTS_MAJOR => return super::pty::slave(rdev & 0xff),
         _ => {
             let found = BLOCK_DEVICES
                 .lock()
@@ -81,6 +84,7 @@ pub const NODES: &[(&str, u32, u32, u32)] = &[
     ("tty", S_IFCHR, DEV_TTY, 0o666),
     ("console", S_IFCHR, DEV_CONSOLE, 0o620),
     ("tty0", S_IFCHR, DEV_TTY0, 0o620),
+    ("ptmx", S_IFCHR, DEV_PTMX, 0o666),
 ];
 
 fn chr_stat(rdev: u32, mode: u32) -> abi::Stat {

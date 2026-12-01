@@ -50,7 +50,12 @@ impl Desktop {
     fn icon_rect(&self, i: usize) -> Rect {
         let rows = ((self.wall.height as i32 - 16) / CELL_H).max(1) as usize;
         let (col, row) = (i / rows, i % rows);
-        Rect::new(12 + col as i32 * CELL_W, 12 + row as i32 * CELL_H, CELL_W, CELL_H)
+        Rect::new(
+            12 + col as i32 * CELL_W,
+            12 + row as i32 * CELL_H,
+            CELL_W,
+            CELL_H,
+        )
     }
 
     fn draw_wall(&mut self) {
@@ -78,15 +83,29 @@ impl Desktop {
             let lw = SANS.width(app.name) as i32;
             let lx = label.x + ((label.w - lw) / 2).max(0);
             // Text with a soft shadow for contrast.
-            c.text_clipped(SANS, Rect::new(lx + 1, label.y + 1, label.w, label.h), app.name, rgb(0, 0, 0));
-            c.text_clipped(SANS, Rect::new(lx, label.y, label.w, label.h), app.name, rgb(0xff, 0xff, 0xff));
+            c.text_clipped(
+                SANS,
+                Rect::new(lx + 1, label.y + 1, label.w, label.h),
+                app.name,
+                rgb(0, 0, 0),
+            );
+            c.text_clipped(
+                SANS,
+                Rect::new(lx, label.y, label.w, label.h),
+                app.name,
+                rgb(0xff, 0xff, 0xff),
+            );
         }
-        drop(c);
         self.wall.present_all();
     }
 
     fn task_rect(&self, i: usize) -> Rect {
-        Rect::new(START_W + 12 + i as i32 * (TASK_W + 6), 4, TASK_W, PANEL_H - 8)
+        Rect::new(
+            START_W + 12 + i as i32 * (TASK_W + 6),
+            4,
+            TASK_W,
+            PANEL_H - 8,
+        )
     }
 
     fn draw_panel(&mut self) {
@@ -97,7 +116,11 @@ impl Desktop {
         let clock = self.clock.clone();
         let rects: Vec<Rect> = (0..windows.len()).map(|i| self.task_rect(i)).collect();
         let mut c = self.panel.canvas();
-        c.fill_gradient(Rect::new(0, 0, w, h), rgb(0x24, 0x2b, 0x38), rgb(0x16, 0x1b, 0x24));
+        c.fill_gradient(
+            Rect::new(0, 0, w, h),
+            rgb(0x24, 0x2b, 0x38),
+            rgb(0x16, 0x1b, 0x24),
+        );
         c.fill_rect(Rect::new(0, 0, w, 1), rgb(0x3d, 0x47, 0x58));
         // Start button.
         let sb = Rect::new(6, 4, START_W, h - 8);
@@ -109,8 +132,18 @@ impl Desktop {
             rgb(0x2c, 0x35, 0x45)
         };
         c.fill_round_rect(sb, 5, bg);
-        c.fill_round_rect(Rect::new(sb.x + 8, sb.y + 7, 14, 14), 3, rgb(0x60, 0xa5, 0xfa));
-        c.text(SANS_BOLD, sb.x + 30, sb.y + (sb.h - 16) / 2, "Rux32", rgb(0xff, 0xff, 0xff));
+        c.fill_round_rect(
+            Rect::new(sb.x + 8, sb.y + 7, 14, 14),
+            3,
+            rgb(0x60, 0xa5, 0xfa),
+        );
+        c.text(
+            SANS_BOLD,
+            sb.x + 30,
+            sb.y + (sb.h - 16) / 2,
+            "Rux32",
+            rgb(0xff, 0xff, 0xff),
+        );
         // Open windows.
         let clock_w = SANS_BOLD.width(&clock) as i32 + 24;
         for (i, win) in windows.iter().enumerate() {
@@ -127,14 +160,31 @@ impl Desktop {
             };
             c.fill_round_rect(r, 4, bg);
             if win.focused && !win.minimized {
-                c.fill_rect(Rect::new(r.x + 8, r.bottom() - 2, r.w - 16, 2), rgb(0x93, 0xc5, 0xfd));
+                c.fill_rect(
+                    Rect::new(r.x + 8, r.bottom() - 2, r.w - 16, 2),
+                    rgb(0x93, 0xc5, 0xfd),
+                );
             }
-            let fg = if win.minimized { rgb(0x9a, 0xa4, 0xb2) } else { rgb(0xf0, 0xf3, 0xf7) };
-            c.text_clipped(SANS, Rect::new(r.x + 10, r.y, r.w - 16, r.h), &win.title, fg);
+            let fg = if win.minimized {
+                rgb(0x9a, 0xa4, 0xb2)
+            } else {
+                rgb(0xf0, 0xf3, 0xf7)
+            };
+            c.text_clipped(
+                SANS,
+                Rect::new(r.x + 10, r.y, r.w - 16, r.h),
+                &win.title,
+                fg,
+            );
         }
         let cw = SANS_BOLD.width(&clock) as i32;
-        c.text(SANS_BOLD, w - cw - 12, (h - 16) / 2, &clock, rgb(0xf0, 0xf3, 0xf7));
-        drop(c);
+        c.text(
+            SANS_BOLD,
+            w - cw - 12,
+            (h - 16) / 2,
+            &clock,
+            rgb(0xf0, 0xf3, 0xf7),
+        );
         self.panel.present_all();
     }
 
@@ -170,7 +220,11 @@ impl Desktop {
         let mut c = m.canvas();
         c.fill_rect(Rect::new(0, 0, w, h), rgb(0xc9, 0xce, 0xd6));
         c.fill_rect(Rect::new(1, 1, w - 2, h - 2), PANEL_BG);
-        c.fill_gradient(Rect::new(1, 1, w - 2, 40), TITLE_ACTIVE_TOP, TITLE_ACTIVE_BOTTOM);
+        c.fill_gradient(
+            Rect::new(1, 1, w - 2, 40),
+            TITLE_ACTIVE_TOP,
+            TITLE_ACTIVE_BOTTOM,
+        );
         c.text(SANS_BOLD, 14, 13, "Applications", TEXT_ON_ACCENT);
         for (i, app) in apps.iter().enumerate() {
             let row = Rect::new(5, 44 + i as i32 * MENU_ROW, w - 10, MENU_ROW);
@@ -183,7 +237,6 @@ impl Desktop {
             draw_icon(&mut c, app.icon, Rect::new(row.x + 6, row.y + 5, 24, 24));
             c.text(SANS, row.x + 40, row.y + (MENU_ROW - 16) / 2, app.name, fg);
         }
-        drop(c);
         m.present_all();
     }
 
@@ -215,13 +268,29 @@ impl Desktop {
                 self.menu = None;
                 self.draw_panel();
             }
-            Msg::Key { id, code: key::ESC, state: 1, .. } if Some(id) == menu => {
+            Msg::Key {
+                id,
+                code: key::ESC,
+                state: 1,
+                ..
+            } if Some(id) == menu => {
                 self.menu = None;
                 self.draw_panel();
             }
-            Msg::Pointer { id, kind, x, y, button: b, .. } if Some(id) == menu => match kind {
+            Msg::Pointer {
+                id,
+                kind,
+                x,
+                y,
+                button: b,
+                ..
+            } if Some(id) == menu => match kind {
                 pointer::MOVE | pointer::LEAVE => {
-                    let h = if kind == pointer::LEAVE { None } else { self.menu_row(y) };
+                    let h = if kind == pointer::LEAVE {
+                        None
+                    } else {
+                        self.menu_row(y)
+                    };
                     if h != self.menu_hover {
                         self.menu_hover = h;
                         self.draw_menu();
@@ -237,9 +306,20 @@ impl Desktop {
                 }
                 _ => {}
             },
-            Msg::Pointer { id, kind, x, y, button: b, .. } if id == panel => match kind {
+            Msg::Pointer {
+                id,
+                kind,
+                x,
+                y,
+                button: b,
+                ..
+            } if id == panel => match kind {
                 pointer::MOVE | pointer::LEAVE => {
-                    let h = if kind == pointer::LEAVE { None } else { self.panel_hit(x, y) };
+                    let h = if kind == pointer::LEAVE {
+                        None
+                    } else {
+                        self.panel_hit(x, y)
+                    };
                     if h != self.panel_hover {
                         self.panel_hover = h;
                         self.draw_panel();
@@ -260,7 +340,14 @@ impl Desktop {
                 },
                 _ => {}
             },
-            Msg::Pointer { id, kind: pointer::DOWN, x, y, button: b, .. } if id == wall => {
+            Msg::Pointer {
+                id,
+                kind: pointer::DOWN,
+                x,
+                y,
+                button: b,
+                ..
+            } if id == wall => {
                 if self.menu.take().is_some() {
                     self.draw_panel();
                 }
@@ -274,7 +361,9 @@ impl Desktop {
                     launch(self.apps[i]);
                 }
             }
-            Msg::Key { id, code, state: 1, .. } if id == wall => {
+            Msg::Key {
+                id, code, state: 1, ..
+            } if id == wall => {
                 if let (key::ENTER, Some(i)) = (code, self.selected_icon) {
                     launch(self.apps[i]);
                 }
@@ -298,7 +387,14 @@ pub fn main() -> i32 {
         .create_window("Desktop", 0, 0, w, h - PANEL_H as u32, flags::BACKGROUND)
         .expect("desktop window");
     let panel = d
-        .create_window("Panel", 0, (h - PANEL_H as u32) as i32, w, PANEL_H as u32, flags::PANEL)
+        .create_window(
+            "Panel",
+            0,
+            (h - PANEL_H as u32) as i32,
+            w,
+            PANEL_H as u32,
+            flags::PANEL,
+        )
         .expect("panel window");
     let mut desk = Desktop {
         apps: apps::installed(),

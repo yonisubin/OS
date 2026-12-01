@@ -44,7 +44,11 @@ impl UnixListener {
 
     /// Accepts a connection (`nonblock`: return EAGAIN instead of waiting).
     pub fn accept(&self, nonblock: bool) -> SysResult<UnixStream> {
-        let fl = if nonblock { abi::fcntl::O_NONBLOCK as usize } else { 0 };
+        let fl = if nonblock {
+            abi::fcntl::O_NONBLOCK as usize
+        } else {
+            0
+        };
         sys::fcntl(self.fd(), abi::fcntl::F_SETFL, fl)?;
         let (fd, _) = net::accept(self.fd(), abi::net::SOCK_CLOEXEC)?;
         Ok(UnixStream {
@@ -69,7 +73,14 @@ impl UnixStream {
     /// Two connected sockets.
     pub fn pair() -> SysResult<(UnixStream, UnixStream)> {
         let [a, b] = net::socketpair(abi::net::AF_UNIX, SOCK_FLAGS)?;
-        Ok((UnixStream { file: File::from_raw(a) }, UnixStream { file: File::from_raw(b) }))
+        Ok((
+            UnixStream {
+                file: File::from_raw(a),
+            },
+            UnixStream {
+                file: File::from_raw(b),
+            },
+        ))
     }
 
     pub fn fd(&self) -> i32 {
@@ -77,7 +88,11 @@ impl UnixStream {
     }
 
     pub fn set_nonblocking(&self, on: bool) -> SysResult<()> {
-        let v = if on { abi::fcntl::O_NONBLOCK as usize } else { 0 };
+        let v = if on {
+            abi::fcntl::O_NONBLOCK as usize
+        } else {
+            0
+        };
         sys::fcntl(self.fd(), abi::fcntl::F_SETFL, v).map(|_| ())
     }
 

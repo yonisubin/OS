@@ -1,0 +1,6 @@
+[package]
+name = "vt"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Rux32 terminal emulation: a VT100/ANSI (xterm subset) parser and screen model"

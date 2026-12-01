@@ -6,8 +6,8 @@
 
 use abi::mman::*;
 use gui::conn::{UnixListener, UnixStream};
-use ulib::shm::SharedMem;
 use ulib::prelude::*;
+use ulib::shm::SharedMem;
 
 type R = Result<(), String>;
 type Test = (&'static str, fn() -> R);

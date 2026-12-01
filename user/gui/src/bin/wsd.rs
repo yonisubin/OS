@@ -15,13 +15,13 @@ extern crate alloc;
 use alloc::collections::VecDeque;
 use gfx::font::SANS_BOLD;
 use gfx::{Canvas, Damage, Image, Rect};
+use gui::conn::{UnixListener, UnixStream};
 use gui::theme::*;
 use ulib::fb::Framebuffer;
 use ulib::fs::File;
 use ulib::input::InputDevice;
-use gui::conn::{UnixListener, UnixStream};
-use ulib::shm::SharedMem;
 use ulib::prelude::*;
+use ulib::shm::SharedMem;
 use wsproto::{flags, modifiers as mods, pointer, Msg, WindowInfo};
 
 const SHADOW: i32 = 8;
@@ -287,7 +287,11 @@ impl Server {
                 self.wins[i].minimized = false;
             }
             self.raise(wid);
-            if !self.wins.iter().any(|w| w.wid == wid && w.flags & (flags::PANEL | flags::BACKGROUND) != 0) {
+            if !self
+                .wins
+                .iter()
+                .any(|w| w.wid == wid && w.flags & (flags::PANEL | flags::BACKGROUND) != 0)
+            {
                 self.set_focus(Some(wid));
             }
         }
@@ -348,7 +352,14 @@ impl Server {
         if resized {
             let (client, cid) = (w.client, w.cid);
             let (nw, nh) = (r.w.max(1) as u32, r.h.max(1) as u32);
-            self.send(client, &Msg::Configure { id: cid, w: nw, h: nh });
+            self.send(
+                client,
+                &Msg::Configure {
+                    id: cid,
+                    w: nw,
+                    h: nh,
+                },
+            );
         }
         self.damage_win(wid);
     }
@@ -398,7 +409,12 @@ impl Server {
             .map(|(i, _)| i)
             .collect();
         for p in panels {
-            self.send(p, &Msg::WindowList { windows: windows.clone() });
+            self.send(
+                p,
+                &Msg::WindowList {
+                    windows: windows.clone(),
+                },
+            );
         }
     }
 
@@ -410,7 +426,11 @@ impl Server {
                 continue;
             }
             let f = w.frame();
-            let grab = if w.resizable() && w.restore.is_none() { GRIP } else { 0 };
+            let grab = if w.resizable() && w.restore.is_none() {
+                GRIP
+            } else {
+                0
+            };
             let zone = Rect::new(f.x, f.y, f.w + grab, f.h + grab);
             if !zone.contains(x, y) {
                 continue;
@@ -512,7 +532,9 @@ impl Server {
             }
             self.hot = hot;
         }
-        let target = self.grab.or(under.filter(|(_, p)| *p == Part::Content).map(|(w, _)| w));
+        let target = self
+            .grab
+            .or(under.filter(|(_, p)| *p == Part::Content).map(|(w, _)| w));
         if self.hover != target {
             if let Some(old) = self.hover {
                 self.pointer_event(old, pointer::LEAVE, 0, 0);
@@ -671,8 +693,7 @@ impl Server {
             }
         }
         let Some(wid) = self.focus else { return };
-        let ch = wsproto::keymap::to_char(code, self.shift, self.caps)
-            .map_or(0, |c| c as u32);
+        let ch = wsproto::keymap::to_char(code, self.shift, self.caps).map_or(0, |c| c as u32);
         let modifiers = mods_now(self);
         self.send_win(wid, |id| Msg::Key {
             id,
@@ -691,7 +712,15 @@ impl Server {
                 let (width, height) = (self.sw as u32, self.sh as u32);
                 self.send(ci, &Msg::Welcome { width, height });
             }
-            Msg::CreateWindow { id, x, y, w, h, flags: fl, title } => {
+            Msg::CreateWindow {
+                id,
+                x,
+                y,
+                w,
+                h,
+                flags: fl,
+                title,
+            } => {
                 let fd = self.clients[ci].as_mut().and_then(|c| c.fds.pop_front());
                 let (w, h) = (w.clamp(1, 4096), h.clamp(1, 4096));
                 let shm = fd.and_then(|f| SharedMem::map(f, (w * h * 4) as usize).ok());
@@ -702,7 +731,11 @@ impl Server {
                     let off_x = off + 100;
                     self.cascade += 1;
                     let cx = if decorated { off_x + BORDER_W } else { off_x };
-                    let cy = if decorated { off / 2 + TITLE_H + BORDER_W } else { off };
+                    let cy = if decorated {
+                        off / 2 + TITLE_H + BORDER_W
+                    } else {
+                        off
+                    };
                     (
                         cx.min((area.w - w as i32 - BORDER_W).max(BORDER_W)),
                         cy.min((area.h - h as i32 - BORDER_W).max(TITLE_H + BORDER_W)),
@@ -760,7 +793,9 @@ impl Server {
                     let c = w.content();
                     let rs: Vec<Rect> = rects
                         .iter()
-                        .map(|r| Rect::new(r.x + w.x, r.y + w.y, r.w as i32, r.h as i32).intersect(&c))
+                        .map(|r| {
+                            Rect::new(r.x + w.x, r.y + w.y, r.w as i32, r.h as i32).intersect(&c)
+                        })
                         .collect();
                     for r in rs {
                         self.damage.add(r);
@@ -796,7 +831,9 @@ impl Server {
     fn read_client(&mut self, ci: usize) {
         let mut buf = [0u8; 4096];
         loop {
-            let Some(c) = self.clients[ci].as_mut() else { return };
+            let Some(c) = self.clients[ci].as_mut() else {
+                return;
+            };
             match c.sock.recv(&mut buf) {
                 Ok((0, _)) => {
                     c.dead = true;
@@ -814,7 +851,9 @@ impl Server {
             }
         }
         loop {
-            let Some(c) = self.clients[ci].as_mut() else { return };
+            let Some(c) = self.clients[ci].as_mut() else {
+                return;
+            };
             match c.dec.next_msg() {
                 Some(Ok(m)) => self.handle(ci, m),
                 Some(Err(_)) => {
@@ -829,7 +868,12 @@ impl Server {
     fn drop_dead_clients(&mut self) {
         for ci in 0..self.clients.len() {
             if self.clients[ci].as_ref().is_some_and(|c| c.dead) {
-                let wids: Vec<u32> = self.wins.iter().filter(|w| w.client == ci).map(|w| w.wid).collect();
+                let wids: Vec<u32> = self
+                    .wins
+                    .iter()
+                    .filter(|w| w.client == ci)
+                    .map(|w| w.wid)
+                    .collect();
                 for wid in wids {
                     self.remove_window(wid);
                 }
@@ -887,7 +931,9 @@ impl Server {
             }
         }
         for r in flushes {
-            let _ = self.fb.flush(r.x as u32, r.y as u32, r.w as u32, r.h as u32);
+            let _ = self
+                .fb
+                .flush(r.x as u32, r.y as u32, r.w as u32, r.h as u32);
         }
     }
 }
@@ -913,7 +959,11 @@ fn draw_window(c: &mut Canvas, w: &Win, focused: bool, hot: Option<(u32, Part)>)
         } else {
             c.fill_gradient(t, TITLE_INACTIVE_TOP, TITLE_INACTIVE_BOTTOM);
         }
-        let fg = if focused { TITLE_TEXT_ACTIVE } else { TITLE_TEXT_INACTIVE };
+        let fg = if focused {
+            TITLE_TEXT_ACTIVE
+        } else {
+            TITLE_TEXT_INACTIVE
+        };
         let nbtn = if w.resizable() { 3 } else { 2 };
         c.text_clipped(
             SANS_BOLD,
@@ -930,10 +980,25 @@ fn draw_window(c: &mut Canvas, w: &Win, focused: bool, hot: Option<(u32, Part)>)
             let b = w.button(p);
             let is_hot = hot == Some((w.wid, p));
             if is_hot {
-                let col = if p == Part::Close { CLOSE_HOVER } else { gfx::rgb(0x5a, 0x8d, 0xf0) };
-                c.fill_rect(b, if focused || p == Part::Close { col } else { BORDER_STRONG });
+                let col = if p == Part::Close {
+                    CLOSE_HOVER
+                } else {
+                    gfx::rgb(0x5a, 0x8d, 0xf0)
+                };
+                c.fill_rect(
+                    b,
+                    if focused || p == Part::Close {
+                        col
+                    } else {
+                        BORDER_STRONG
+                    },
+                );
             }
-            let ic = if is_hot && p == Part::Close { TEXT_ON_ACCENT } else { fg };
+            let ic = if is_hot && p == Part::Close {
+                TEXT_ON_ACCENT
+            } else {
+                fg
+            };
             let (mx, my) = (b.x + b.w / 2, b.y + b.h / 2);
             match p {
                 Part::Close => {
@@ -974,8 +1039,11 @@ fn draw_window(c: &mut Canvas, w: &Win, focused: bool, hot: Option<(u32, Part)>)
 
 fn make_background(w: u32, h: u32) -> Vec<u32> {
     let mut s = gfx::Surface::new(w, h, 0);
-    s.canvas()
-        .fill_gradient(Rect::new(0, 0, w as i32, h as i32), DESKTOP_TOP, DESKTOP_BOTTOM);
+    s.canvas().fill_gradient(
+        Rect::new(0, 0, w as i32, h as i32),
+        DESKTOP_TOP,
+        DESKTOP_BOTTOM,
+    );
     s.pixels
 }
 
@@ -995,10 +1063,14 @@ pub fn main() -> i32 {
             return 1;
         }
     };
+    let _ = fs::mkdir("/run", 0o755);
     let listener = match UnixListener::bind(wsproto::SOCKET_PATH) {
         Ok(l) => l,
         Err(e) => {
-            eprintln!("wsd: cannot listen on {}: {e} (already running?)", wsproto::SOCKET_PATH);
+            eprintln!(
+                "wsd: cannot listen on {}: {e} (already running?)",
+                wsproto::SOCKET_PATH
+            );
             return 1;
         }
     };
@@ -1045,15 +1117,27 @@ pub fn main() -> i32 {
     loop {
         // Wait for input, connections or client messages.
         let mut set = Vec::new();
-        set.push(abi::poll::PollFd { fd: listener.fd(), events: abi::poll::POLLIN, revents: 0 });
+        set.push(abi::poll::PollFd {
+            fd: listener.fd(),
+            events: abi::poll::POLLIN,
+            revents: 0,
+        });
         for d in &inputs {
-            set.push(abi::poll::PollFd { fd: d.file.fd(), events: abi::poll::POLLIN, revents: 0 });
+            set.push(abi::poll::PollFd {
+                fd: d.file.fd(),
+                events: abi::poll::POLLIN,
+                revents: 0,
+            });
         }
         let client_base = set.len();
         let mut order = Vec::new();
         for (i, c) in s.clients.iter().enumerate() {
             if let Some(c) = c {
-                set.push(abi::poll::PollFd { fd: c.sock.fd(), events: abi::poll::POLLIN, revents: 0 });
+                set.push(abi::poll::PollFd {
+                    fd: c.sock.fd(),
+                    events: abi::poll::POLLIN,
+                    revents: 0,
+                });
                 order.push(i);
             }
         }

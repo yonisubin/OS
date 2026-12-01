@@ -1,4 +1,5 @@
-//! Terminal line discipline for the serial console.
+//! Terminal line discipline for the serial console and pseudo-terminal
+//! slaves (see `fs/pty.rs`).
 
 use crate::error::{Errno, KResult};
 use crate::fs::vfs::{inode_any, Inode};
@@ -11,6 +12,38 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 const INPUT_MAX: usize = 4096;
+/// Output a pty master has not read yet is dropped beyond this size.
+const PTY_OUTPUT_MAX: usize = 256 * 1024;
+
+/// Bytes written to a pty slave, waiting for the master to read them.
+pub struct PtyOutput {
+    pub buf: SpinLock<VecDeque<u8>>,
+    pub readers: WaitQueue,
+}
+
+/// Where terminal output goes.
+#[derive(Clone)]
+enum Sink {
+    Console,
+    Pty(Arc<PtyOutput>),
+}
+
+impl Sink {
+    fn write(&self, bytes: &[u8]) {
+        match self {
+            Sink::Console => crate::console::write_bytes(bytes),
+            Sink::Pty(p) => {
+                {
+                    let mut b = p.buf.lock();
+                    let room = PTY_OUTPUT_MAX.saturating_sub(b.len());
+                    b.extend(&bytes[..bytes.len().min(room)]);
+                }
+                p.readers.wake_all();
+                crate::fs::poll::notify();
+            }
+        }
+    }
+}
 
 struct State {
     termios: Termios,
@@ -23,11 +56,13 @@ struct State {
     eof: usize,
     session: Option<Pid>,
     fg_pgrp: Pid,
+    sink: Sink,
 }
 
 pub struct Tty {
     state: SpinLock<State>,
     readers: WaitQueue,
+    rdev: u32,
 }
 
 fn default_termios() -> Termios {
@@ -52,56 +87,65 @@ fn default_termios() -> Termios {
 
 static CONSOLE_TTY: SpinLock<Option<Arc<Tty>>> = SpinLock::new(None);
 
+fn new_tty(sink: Sink, rdev: u32, rows: u16, cols: u16) -> Arc<Tty> {
+    Arc::new(Tty {
+        state: SpinLock::new(State {
+            termios: default_termios(),
+            winsize: WinSize {
+                rows,
+                cols,
+                xpixel: 0,
+                ypixel: 0,
+            },
+            input: VecDeque::new(),
+            line: Vec::new(),
+            eof: 0,
+            session: None,
+            fg_pgrp: 0,
+            sink,
+        }),
+        readers: WaitQueue::new(),
+        rdev,
+    })
+}
+
 pub fn console_tty() -> Arc<Tty> {
     CONSOLE_TTY
         .lock()
-        .get_or_insert_with(|| {
-            Arc::new(Tty {
-                state: SpinLock::new(State {
-                    termios: default_termios(),
-                    winsize: WinSize {
-                        rows: 24,
-                        cols: 80,
-                        xpixel: 0,
-                        ypixel: 0,
-                    },
-                    input: VecDeque::new(),
-                    line: Vec::new(),
-                    eof: 0,
-                    session: None,
-                    fg_pgrp: 0,
-                }),
-                readers: WaitQueue::new(),
-            })
-        })
+        .get_or_insert_with(|| new_tty(Sink::Console, crate::fs::dev::DEV_CONSOLE, 24, 80))
         .clone()
 }
 
-/// Raw console output with output post-processing.
-fn output(t: &Termios, bytes: &[u8]) {
+/// A pseudo-terminal slave whose output goes to `out`.
+pub fn new_pty_slave(out: Arc<PtyOutput>, rdev: u32) -> Arc<Tty> {
+    new_tty(Sink::Pty(out), rdev, 24, 80)
+}
+
+/// Terminal output with output post-processing.
+fn output(sink: &Sink, t: &Termios, bytes: &[u8]) {
     if t.oflag & OPOST != 0 && t.oflag & ONLCR != 0 {
         let mut last = 0;
         for (i, &b) in bytes.iter().enumerate() {
             if b == b'\n' {
-                crate::console::write_bytes(&bytes[last..i]);
-                crate::console::write_bytes(b"\r\n");
+                sink.write(&bytes[last..i]);
+                sink.write(b"\r\n");
                 last = i + 1;
             }
         }
-        crate::console::write_bytes(&bytes[last..]);
+        sink.write(&bytes[last..]);
     } else {
-        crate::console::write_bytes(bytes);
+        sink.write(bytes);
     }
 }
 
-fn echo_char(t: &Termios, b: u8) {
+fn echo_char(sink: &Sink, t: &Termios, b: u8) {
     if t.lflag & ECHO == 0 {
         return;
     }
     if t.lflag & ECHOCTL != 0 && b < 0x20 && b != b'\n' && b != b'\t' {
-        output(t, &[b'^', b + 0x40]);
+        output(sink, t, &[b'^', b + 0x40]);
     } else {
-        output(t, &[b]);
+        output(sink, t, &[b]);
     }
 }
 
@@ -114,7 +158,7 @@ fn erase_one(st: &mut State) {
                 1
             };
             for _ in 0..w {
-                output(&st.termios, b"\x08 \x08");
+                output(&st.sink, &st.termios, b"\x08 \x08");
             }
         }
     }
@@ -126,6 +170,7 @@ impl Tty {
     pub fn input(&self, mut b: u8) {
         let mut st = self.state.lock();
         let t = st.termios;
+        let sink = st.sink.clone();
         if t.iflag & ICRNL != 0 && b == b'\r' {
             b = b'\n';
         }
@@ -141,9 +186,9 @@ impl Tty {
             };
             if let Some(sig) = sig {
                 st.line.clear();
-                echo_char(&t, b);
+                echo_char(&sink, &t, b);
                 if t.lflag & ECHO != 0 {
-                    output(&t, b"\n");
+                    output(&sink, &t, b"\n");
                 }
                 let pg = st.fg_pgrp;
                 drop(st);
@@ -178,7 +223,7 @@ impl Tty {
                 self.readers.wake_all();
                 crate::fs::poll::notify();
             } else if b == b'\n' {
-                echo_char(&t, b);
+                echo_char(&sink, &t, b);
                 let mut line = core::mem::take(&mut st.line);
                 line.push(b'\n');
                 if st.input.len() + line.len() <= INPUT_MAX {
@@ -188,11 +233,11 @@ impl Tty {
                 self.readers.wake_all();
                 crate::fs::poll::notify();
             } else if st.line.len() < INPUT_MAX - 1 {
-                echo_char(&t, b);
+                echo_char(&sink, &t, b);
                 st.line.push(b);
             }
         } else {
-            echo_char(&t, b);
+            echo_char(&sink, &t, b);
             if st.input.len() < INPUT_MAX {
                 st.input.push_back(b);
             }
@@ -200,6 +245,26 @@ impl Tty {
             self.readers.wake_all();
             crate::fs::poll::notify();
         }
+    }
+
+    /// The master side went away: hang up the session.
+    pub fn hangup(&self) {
+        let (session, pg) = {
+            let st = self.state.lock();
+            (st.session, st.fg_pgrp)
+        };
+        if pg != 0 {
+            signal::kill_pgrp(pg, abi::signal::SIGHUP);
+            signal::kill_pgrp(pg, abi::signal::SIGCONT);
+        }
+        if let Some(s) = session {
+            if s != pg {
+                signal::kill_pgrp(s, abi::signal::SIGHUP);
+            }
+        }
+        self.state.lock().eof += 1;
+        self.readers.wake_all();
+        crate::fs::poll::notify();
     }
 
     /// Job control: background processes may not read from the terminal.
@@ -252,7 +317,7 @@ impl Inode for Tty {
     fn stat(&self) -> abi::Stat {
         abi::Stat {
             mode: abi::mode::S_IFCHR | 0o620,
-            rdev: crate::fs::dev::DEV_CONSOLE,
+            rdev: self.rdev,
             nlink: 1,
             blksize: 1024,
             ..Default::default()
@@ -312,8 +377,11 @@ impl Inode for Tty {
     }
 
     fn write_at(&self, _: u64, buf: &[u8], _: u32) -> KResult<usize> {
-        let t = self.state.lock().termios;
-        output(&t, buf);
+        let (t, sink) = {
+            let st = self.state.lock();
+            (st.termios, st.sink.clone())
+        };
+        output(&sink, &t, buf);
         Ok(buf.len())
     }
 

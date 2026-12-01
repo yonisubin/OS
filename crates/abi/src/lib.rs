@@ -536,6 +536,10 @@ pub mod ioctl {
     pub const TIOCSPGRP: u32 = 0x5410;
     pub const TIOCGWINSZ: u32 = 0x5413;
     pub const TIOCSWINSZ: u32 = 0x5414;
+    /// Number of a pty master's slave (`/dev/pts/N`).
+    pub const TIOCGPTN: u32 = 0x8004_5430;
+    /// Locks or unlocks a pty slave (accepted, no effect).
+    pub const TIOCSPTLCK: u32 = 0x4004_5431;
 }
 
 /// Terminal attributes (subset of POSIX `termios`).

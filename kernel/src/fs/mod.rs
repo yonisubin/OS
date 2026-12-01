@@ -11,6 +11,7 @@ pub mod memfd;
 pub mod pipe;
 pub mod poll;
 pub mod procfs;
+pub mod pty;
 pub mod tmpfs;
 
 pub use file::{FdTable, File};
@@ -119,6 +120,7 @@ pub fn mount_standard() {
             .create(&name, S_IFBLK | 0o660, dev::mkdev(254, i as u32), 0, 0)
             .unwrap();
     }
+    let _ = devfs.create("pts", S_IFDIR | 0o755, 0, 0, 0);
     for (path, rdev) in dev::extra_nodes() {
         let mut dir: alloc::sync::Arc<dyn vfs::Inode> = devfs.clone();
         let mut parts: alloc::vec::Vec<&str> = path.split('/').collect();

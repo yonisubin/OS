@@ -47,7 +47,7 @@ impl Life {
 
     fn randomize(&mut self) {
         for i in 0..self.cells.len() {
-            self.cells[i] = self.rand() % 4 == 0;
+            self.cells[i] = self.rand().is_multiple_of(4);
         }
         self.gen = 0;
     }
@@ -107,8 +107,12 @@ impl Life {
             live,
             if self.running { "running" } else { "paused" }
         );
-        c.text_clipped(SANS, Rect::new(8, 0, w - 16, BAR), &status, rgb(0x3a, 0x40, 0x48));
-        drop(c);
+        c.text_clipped(
+            SANS,
+            Rect::new(8, 0, w - 16, BAR),
+            &status,
+            rgb(0x3a, 0x40, 0x48),
+        );
         win.present_all();
     }
 }
@@ -145,7 +149,10 @@ pub fn main() -> i32 {
                 Msg::CloseRequest { .. } => return 0,
                 Msg::Configure { w, h, .. } => {
                     let _ = win.resize(w, h);
-                    life.resize((w as i32 / CELL).max(1) as usize, ((h as i32 - BAR) / CELL).max(1) as usize);
+                    life.resize(
+                        (w as i32 / CELL).max(1) as usize,
+                        ((h as i32 - BAR) / CELL).max(1) as usize,
+                    );
                     dirty = true;
                 }
                 Msg::Key { code, state: 1, .. } => {
@@ -162,10 +169,20 @@ pub fn main() -> i32 {
                     }
                     dirty = true;
                 }
-                Msg::Pointer { kind, x, y, button: b, buttons, .. } => {
-                    let cell = (y >= BAR).then(|| ((x / CELL) as usize, ((y - BAR) / CELL) as usize));
+                Msg::Pointer {
+                    kind,
+                    x,
+                    y,
+                    button: b,
+                    buttons,
+                    ..
+                } => {
+                    let cell =
+                        (y >= BAR).then(|| ((x / CELL) as usize, ((y - BAR) / CELL) as usize));
                     if kind == pointer::DOWN && b == button::LEFT {
-                        if let Some((cx, cy)) = cell.filter(|&(cx, cy)| cx < life.cols && cy < life.rows) {
+                        if let Some((cx, cy)) =
+                            cell.filter(|&(cx, cy)| cx < life.cols && cy < life.rows)
+                        {
                             let v = !life.cells[cy * life.cols + cx];
                             painting = Some(v);
                             life.cells[cy * life.cols + cx] = v;

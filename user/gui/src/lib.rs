@@ -9,16 +9,18 @@
 
 extern crate alloc;
 
+pub mod apps;
 pub mod conn;
+pub mod cursor;
 pub mod theme;
 pub mod widgets;
 
+use crate::conn::UnixStream;
 use alloc::collections::VecDeque;
 use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 use gfx::{Canvas, Rect};
-use crate::conn::UnixStream;
 use ulib::shm::SharedMem;
 use ulib::sys::{self, Errno, SysResult};
 pub use wsproto::{flags, Msg};

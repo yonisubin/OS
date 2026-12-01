@@ -76,6 +76,29 @@ fn spawn_shell(autologin: Option<&str>) -> Option<u32> {
     }
 }
 
+/// Starts the window server (`/bin/wsd`) in its own session when there is
+/// a display. Boot argument `init.gui=0` turns this off. Terminals it opens
+/// log in as the autologin user (`GUI_USER`), or show a login prompt.
+fn spawn_gui(autologin: Option<&str>) -> Option<u32> {
+    if !fs::exists("/dev/fb0") || !fs::exists("/bin/wsd") {
+        return None;
+    }
+    match process::fork() {
+        Ok(0) => {
+            let _ = sys::setsid();
+            let _ = fs::chdir("/");
+            if let Some(u) = autologin {
+                env::set_var("GUI_USER", u);
+            }
+            let e = process::exec("/bin/wsd", &["wsd"]);
+            eprintln!("init: cannot run /bin/wsd: {e}");
+            process::exit(127);
+        }
+        Ok(pid) => Some(pid),
+        Err(_) => None,
+    }
+}
+
 #[no_mangle]
 pub fn main() -> i32 {
     let test_mode = env::args().iter().any(|a| a == "test=1" || a == "test");
@@ -96,9 +119,25 @@ pub fn main() -> i32 {
         print!("{motd}");
     }
     let mut shell = spawn_shell(autologin.as_deref());
+    let gui_enabled = !env::args().iter().any(|a| a == "gui=0");
+    let mut gui = if gui_enabled {
+        spawn_gui(autologin.as_deref())
+    } else {
+        None
+    };
+    let mut gui_restarts = 0;
     loop {
         match sys::wait4(-1, 0) {
             Ok((pid, _)) => {
+                if Some(pid) == gui {
+                    // Restart the window server a few times if it dies.
+                    gui_restarts += 1;
+                    gui = if gui_restarts <= 3 {
+                        spawn_gui(autologin.as_deref())
+                    } else {
+                        None
+                    };
+                }
                 if Some(pid) == shell {
                     if autologin.is_some() {
                         println!("init: shell exited; starting a new one");
