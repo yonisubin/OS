@@ -668,6 +668,7 @@ pub mod poll {
     pub const POLLERR: u16 = 0x8;
     pub const POLLHUP: u16 = 0x10;
     pub const POLLNVAL: u16 = 0x20;
+    pub const POLLRDHUP: u16 = 0x2000;
 
     #[repr(C)]
     #[derive(Debug, Clone, Copy, Default)]
@@ -762,6 +763,7 @@ pub mod net {
     pub const SO_RCVBUF: u32 = 8;
     pub const SO_KEEPALIVE: u32 = 9;
     pub const SO_LINGER: u32 = 13;
+    pub const SO_BINDTODEVICE: u32 = 25;
     pub const SO_RCVTIMEO: u32 = 20;
     pub const SO_SNDTIMEO: u32 = 21;
     pub const SO_ACCEPTCONN: u32 = 30;
@@ -818,6 +820,63 @@ pub mod net {
         pub len: usize,
         pub level: u32,
         pub kind: u32,
+    }
+
+    // Interface and routing ioctls (on any socket).
+    pub const SIOCADDRT: u32 = 0x890b;
+    pub const SIOCDELRT: u32 = 0x890c;
+    pub const SIOCGIFCONF: u32 = 0x8912;
+    pub const SIOCGIFFLAGS: u32 = 0x8913;
+    pub const SIOCSIFFLAGS: u32 = 0x8914;
+    pub const SIOCGIFADDR: u32 = 0x8915;
+    pub const SIOCSIFADDR: u32 = 0x8916;
+    pub const SIOCGIFNETMASK: u32 = 0x891b;
+    pub const SIOCSIFNETMASK: u32 = 0x891c;
+    pub const SIOCGIFMTU: u32 = 0x8921;
+    pub const SIOCGIFHWADDR: u32 = 0x8927;
+    pub const SIOCGIFINDEX: u32 = 0x8933;
+    /// Rux32: add (arg != 0 in `IfReq` data[0]) or flush the ARP entry
+    /// in a `RtEntry` (dst = address, gw = ignored).
+    pub const SIOCDARP: u32 = 0x8953;
+
+    pub const IFF_UP: u16 = 0x1;
+    pub const IFF_BROADCAST: u16 = 0x2;
+    pub const IFF_LOOPBACK: u16 = 0x8;
+    pub const IFF_RUNNING: u16 = 0x40;
+
+    pub const RTF_UP: u16 = 0x1;
+    pub const RTF_GATEWAY: u16 = 0x2;
+    pub const RTF_HOST: u16 = 0x4;
+
+    /// `struct ifreq`: an interface name and a 16-byte union (a
+    /// `sockaddr_in`, flags as i16, an MTU or index as i32, or a hardware
+    /// address as family + 6 bytes).
+    #[repr(C)]
+    #[derive(Clone, Copy, Default, Debug)]
+    pub struct IfReq {
+        pub name: [u8; 16],
+        pub data: [u8; 16],
+    }
+
+    /// `struct ifconf`.
+    #[repr(C)]
+    #[derive(Clone, Copy, Default, Debug)]
+    pub struct IfConf {
+        pub len: i32,
+        pub buf: usize,
+    }
+
+    /// A route for SIOCADDRT/SIOCDELRT (Rux32's simplified `rtentry`).
+    #[repr(C)]
+    #[derive(Clone, Copy, Default, Debug)]
+    pub struct RtEntry {
+        pub dst: [u8; 4],
+        pub mask: [u8; 4],
+        pub gw: [u8; 4],
+        pub flags: u16,
+        pub metric: u16,
+        /// Interface name (empty: chosen by the gateway's route).
+        pub dev: [u8; 16],
     }
 
     /// `struct linger`.

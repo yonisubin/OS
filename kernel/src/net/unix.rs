@@ -165,6 +165,7 @@ impl UnixSocket {
     fn me(sock: &Socket) -> &UnixSocket {
         match &sock.proto {
             super::socket::Proto::Unix(u) => u,
+            super::socket::Proto::Inet(_) => unreachable!("not a unix socket"),
         }
     }
 

@@ -220,6 +220,158 @@ fn shell_scripts() -> Result<(), String> {
     Ok(())
 }
 
+fn inet_loopback() -> Result<(), String> {
+    use abi::net::*;
+    use ulib::net::{self as net, Addr};
+    let lo = [127, 0, 0, 1];
+    // UDP: two sockets on loopback, addresses reported both ways.
+    let a = err(net::socket(AF_INET, SOCK_DGRAM, 0), "udp socket")?;
+    let b = err(net::socket(AF_INET, SOCK_DGRAM, 0), "udp socket")?;
+    err(net::bind(a, &Addr::Inet(lo, 0)), "udp bind")?;
+    let Ok(Addr::Inet(_, pa)) = net::local_addr(a) else {
+        return Err(String::from("udp getsockname"));
+    };
+    check(pa != 0, "ephemeral port")?;
+    err(
+        net::send_to(b, b"datagram", Some(&Addr::Inet(lo, pa)), 0),
+        "udp send",
+    )?;
+    let mut buf = [0u8; 64];
+    err(net::set_recv_timeout(a, 2000), "SO_RCVTIMEO")?;
+    let (n, from) = err(net::recv_from(a, &mut buf, 0), "udp recv")?;
+    check(&buf[..n] == b"datagram", "udp payload")?;
+    check(
+        matches!(from, Some(Addr::Inet(ip, p)) if ip == lo && p != 0),
+        "udp source",
+    )?;
+    // A datagram to a closed port gets ECONNREFUSED on a connected socket.
+    let c = err(net::socket(AF_INET, SOCK_DGRAM, 0), "udp socket")?;
+    err(net::connect(c, &Addr::Inet(lo, 9)), "udp connect")?;
+    let _ = net::send_to(c, b"x", None, 0);
+    err(net::set_recv_timeout(c, 2000), "SO_RCVTIMEO")?;
+    check(
+        net::recv_from(c, &mut buf, 0).err() == Some(Errno(abi::errno::ECONNREFUSED)),
+        "udp ECONNREFUSED",
+    )?;
+    for fd in [a, b, c] {
+        let _ = sys::close(fd);
+    }
+    // TCP: connection refused, then a server and a client in two processes
+    // moving 256 KiB each way.
+    check(
+        net::Stream::connect(&Addr::Inet(lo, 1)).err() == Some(Errno(abi::errno::ECONNREFUSED)),
+        "tcp ECONNREFUSED",
+    )?;
+    let lst = err(net::Listener::bind(&Addr::Inet(lo, 0)), "tcp listen")?;
+    let Ok(Addr::Inet(_, port)) = net::local_addr(lst.0) else {
+        return Err(String::from("tcp getsockname"));
+    };
+    const LEN: usize = 256 * 1024;
+    let pattern = |i: usize| (i * 7 + i / 251) as u8;
+    let pid = match err(sys::fork(), "fork")? {
+        0 => {
+            let ok = (|| -> SysResult<bool> {
+                let s = net::Stream::connect(&Addr::Inet(lo, port))?;
+                let data: Vec<u8> = (0..LEN).map(pattern).collect();
+                s.write_all(&data)?;
+                net::shutdown(s.0, SHUT_WR)?;
+                let back = s.read_to_end()?;
+                Ok(back.len() == LEN && back.iter().enumerate().all(|(i, &b)| b == !pattern(i)))
+            })();
+            process::exit(if ok == Ok(true) { 0 } else { 1 });
+        }
+        pid => pid,
+    };
+    let (conn, peer) = err(lst.accept(), "accept")?;
+    check(
+        matches!(peer, Some(Addr::Inet(ip, _)) if ip == lo),
+        "peer address",
+    )?;
+    let data = err(conn.read_to_end(), "tcp read")?;
+    check(data.len() == LEN, "tcp length")?;
+    check(
+        data.iter().enumerate().all(|(i, &b)| b == pattern(i)),
+        "tcp data",
+    )?;
+    let inv: Vec<u8> = data.iter().map(|b| !b).collect();
+    err(conn.write_all(&inv), "tcp write")?;
+    drop(conn);
+    let st = err(process::wait(pid), "wait")?;
+    check(st == 0, "tcp client")?;
+    Ok(())
+}
+
+/// A DNS reply to query `q` with one A record (or the truncated bit).
+fn dns_reply(q: &[u8], ip: [u8; 4], truncated: bool) -> Vec<u8> {
+    let mut r = q.to_vec();
+    r[2] = 0x81 | if truncated { 0x02 } else { 0 };
+    r[3] = 0x80;
+    if !truncated {
+        r[7] = 1;
+        r.extend_from_slice(&[0xc0, 12, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4]);
+        r.extend_from_slice(&ip);
+    }
+    r
+}
+
+fn dns_resolver() -> Result<(), String> {
+    use abi::net::*;
+    use ulib::dns;
+    use ulib::net::{self as net, Addr};
+    let lo = [127, 0, 0, 1];
+    let udp = err(net::socket(AF_INET, SOCK_DGRAM, 0), "socket")?;
+    err(net::bind(udp, &Addr::Inet(lo, 5353)), "bind udp")?;
+    let tcp = err(net::Listener::bind(&Addr::Inet(lo, 5353)), "bind tcp")?;
+    // The server: "big.test" is truncated over UDP and answered over TCP.
+    let pid = match err(sys::fork(), "fork")? {
+        0 => {
+            let mut buf = [0u8; 512];
+            for _ in 0..2 {
+                let Ok((n, Some(from))) = net::recv_from(udp, &mut buf, 0) else {
+                    process::exit(1);
+                };
+                let big = buf[..n].windows(3).any(|w| w == b"big");
+                let r = dns_reply(&buf[..n], [10, 1, 2, 3], big);
+                let _ = net::send_to(udp, &r, Some(&from), 0);
+            }
+            let Ok((c, _)) = tcp.accept() else {
+                process::exit(1);
+            };
+            let mut got = Vec::new();
+            while got.len() < 2 || got.len() < 2 + u16::from_be_bytes([got[0], got[1]]) as usize {
+                match c.read(&mut buf) {
+                    Ok(0) | Err(_) => process::exit(1),
+                    Ok(n) => got.extend_from_slice(&buf[..n]),
+                }
+            }
+            let r = dns_reply(&got[2..], [10, 4, 5, 6], false);
+            let mut m = (r.len() as u16).to_be_bytes().to_vec();
+            m.extend_from_slice(&r);
+            let _ = c.write_all(&m);
+            process::exit(0);
+        }
+        pid => pid,
+    };
+    let _ = sys::close(udp);
+    drop(tcp);
+    let server = Addr::Inet(lo, 5353);
+    let a = err(
+        dns::query(server.clone(), "small.test", dns::TYPE_A),
+        "udp query",
+    )?;
+    check(
+        a.answers.first().map(|r| &r.data) == Some(&dns::Data::A([10, 1, 2, 3])),
+        "udp answer",
+    )?;
+    let a = err(dns::query(server, "big.test", dns::TYPE_A), "tcp fallback")?;
+    check(
+        a.answers.first().map(|r| &r.data) == Some(&dns::Data::A([10, 4, 5, 6])),
+        "tcp answer",
+    )?;
+    check(err(process::wait(pid), "wait")? == 0, "dns server")?;
+    Ok(())
+}
+
 fn unix_sockets() -> Result<(), String> {
     use abi::net::*;
     use ulib::net::{self as net, Addr};
@@ -513,6 +665,8 @@ const TESTS: &[Test] = &[
     ("poll_pipe", poll_pipe),
     ("shell_scripts", shell_scripts),
     ("unix_sockets", unix_sockets),
+    ("inet_loopback", inet_loopback),
+    ("dns_resolver", dns_resolver),
     ("system_info", system_info),
     ("signal_handlers", signal_handlers),
     ("segfault_kills_child", segfault_kills_child),

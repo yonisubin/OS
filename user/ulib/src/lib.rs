@@ -8,6 +8,7 @@
 
 extern crate alloc;
 
+pub mod dns;
 pub mod env;
 pub mod fb;
 pub mod fs;

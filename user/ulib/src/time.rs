@@ -18,6 +18,14 @@ pub fn uptime_ms() -> u64 {
     }
 }
 
+/// Microseconds since boot.
+pub fn uptime_us() -> u64 {
+    match sys::clock_gettime(abi::clock::MONOTONIC) {
+        Ok(ts) => ts.sec as u64 * 1_000_000 + ts.nsec as u64 / 1000,
+        Err(_) => 0,
+    }
+}
+
 /// Seconds since the Unix epoch.
 pub fn now() -> i64 {
     sys::clock_gettime(abi::clock::REALTIME)

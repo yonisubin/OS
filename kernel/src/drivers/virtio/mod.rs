@@ -3,12 +3,14 @@
 pub mod blk;
 pub mod gpu;
 pub mod input;
+pub mod net;
 
 use crate::mm::{frame, phys_to_virt, virt_to_phys, PAGE_SIZE};
 use core::ptr::{read_volatile, write_volatile};
 use core::sync::atomic::{fence, Ordering};
 
 pub const MAGIC: u32 = 0x7472_6976;
+pub const DEVICE_NET: u32 = 1;
 pub const DEVICE_BLOCK: u32 = 2;
 pub const DEVICE_GPU: u32 = 16;
 pub const DEVICE_INPUT: u32 = 18;
@@ -96,6 +98,12 @@ impl Transport {
 
     /// Resets and negotiates features (only VIRTIO_F_VERSION_1).
     pub fn begin_init(&self) -> bool {
+        self.begin_init_with(0)
+    }
+
+    /// Like `begin_init`, also accepting the device-specific feature bits
+    /// in `wanted_lo` (bits 0..31) that the device offers.
+    pub fn begin_init_with(&self, wanted_lo: u32) -> bool {
         self.write(STATUS, 0);
         self.write(STATUS, STATUS_ACK);
         self.write(STATUS, STATUS_ACK | STATUS_DRIVER);
@@ -105,8 +113,10 @@ impl Transport {
             self.write(STATUS, STATUS_FAILED);
             return false;
         }
+        self.write(DEVICE_FEATURES_SEL, 0);
+        let lo = self.read(DEVICE_FEATURES) & wanted_lo;
         self.write(DRIVER_FEATURES_SEL, 0);
-        self.write(DRIVER_FEATURES, 0);
+        self.write(DRIVER_FEATURES, lo);
         self.write(DRIVER_FEATURES_SEL, 1);
         self.write(DRIVER_FEATURES, F_VERSION_1_HI);
         self.write(STATUS, STATUS_ACK | STATUS_DRIVER | STATUS_FEATURES_OK);
@@ -227,19 +237,21 @@ impl Queue {
         self.last_used = self.last_used.wrapping_add(1);
     }
 
-    /// Consumes the next used entry: (descriptor head, bytes written).
-    pub fn pop_used_elem(&mut self) -> Option<(u32, u32)> {
+    /// Takes the next used element: (descriptor head, bytes written).
+    pub fn pop_used_elem(&mut self) -> Option<(u16, u32)> {
         if !self.has_used() {
             return None;
         }
-        let slot = 4 + 8 * (self.last_used as usize % QUEUE_SIZE);
-        // SAFETY: used ring layout: flags, idx, ring[QUEUE_SIZE] of
-        // {id: u32, len: u32}, within the queue's page.
+        let slot = self.last_used as usize % QUEUE_SIZE;
+        // SAFETY: used ring: flags(u16) idx(u16) then {id: u32, len: u32}[].
         let (id, len) = unsafe {
-            let p = (self.used as *mut u8).add(slot) as *const u32;
-            (read_volatile(p), read_volatile(p.add(1)))
+            let base = self.used.add(2) as *const u32;
+            (
+                read_volatile(base.add(slot * 2)),
+                read_volatile(base.add(slot * 2 + 1)),
+            )
         };
         self.last_used = self.last_used.wrapping_add(1);
-        Some((id, len))
+        Some((id as u16, len))
     }
 }

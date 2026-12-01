@@ -99,6 +99,15 @@ fn spawn_gui(autologin: Option<&str>) -> Option<u32> {
     }
 }
 
+/// Runs the boot script /etc/rc (network set-up and the like).
+fn run_rc() {
+    if fs::exists("/etc/rc") {
+        if let Err(e) = process::run("/bin/sh", &["sh", "/etc/rc"]) {
+            eprintln!("init: /etc/rc: {e}");
+        }
+    }
+}
+
 #[no_mangle]
 pub fn main() -> i32 {
     let test_mode = env::args().iter().any(|a| a == "test=1" || a == "test");
@@ -106,6 +115,7 @@ pub fn main() -> i32 {
         .iter()
         .find_map(|a| a.strip_prefix("autologin=").map(String::from));
     println!("init: hello from user space (pid {})", sys::getpid());
+    run_rc();
     if test_mode {
         if run_tests() {
             println!("{TEST_PASS_MARKER}");

@@ -145,7 +145,7 @@ pub extern "C" fn kmain(hart_id: usize, dtb: usize) -> ! {
             console::enable_rx_interrupt();
         }
     }
-    // virtio devices: disks, the display and input devices.
+    // virtio devices: disks, network, the display and input devices.
     let fb_size = fdt
         .bootargs()
         .unwrap_or("")
@@ -170,6 +170,17 @@ pub extern "C" fn kmain(hart_id: usize, dtb: usize) -> ! {
                 drivers::plic::enable(irq, drivers::virtio::blk::interrupt);
             }
             fs::add_disk(disk);
+        // SAFETY: as above.
+        } else if let Some(nic) = unsafe { drivers::virtio::net::VirtioNet::probe(va) } {
+            let m = nic.mac;
+            let name = net::inet::add_device(nic);
+            if let Some(irq) = node.interrupt() {
+                drivers::plic::enable(irq, net::inet::interrupt);
+            }
+            kinfo!(
+                "net    : {name}: virtio-net at {base:#x}, MAC {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
+                m[0], m[1], m[2], m[3], m[4], m[5]
+            );
         // SAFETY: as above.
         } else if let Some(gpu) = unsafe { drivers::virtio::gpu::Gpu::probe(va, fb_size) } {
             kinfo!(
@@ -209,6 +220,7 @@ pub extern "C" fn kmain(hart_id: usize, dtb: usize) -> ! {
         unsafe { time::init_goldfish(va) };
     }
 
+    proc::spawn_kernel_thread("netd", net::inet::netd);
     proc::spawn_kernel_thread("kinit", kinit);
     // This boot stack now becomes hart 0's scheduler stack.
     proc::sched::run()
