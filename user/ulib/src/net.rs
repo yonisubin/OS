@@ -233,6 +233,21 @@ pub fn set_opt_int(fd: i32, level: u32, name: u32, v: i32) -> SysResult<()> {
     .map(|_| ())
 }
 
+pub fn set_opt_bytes(fd: i32, level: u32, name: u32, v: &[u8]) -> SysResult<()> {
+    call(
+        nr::SETSOCKOPT,
+        [
+            fd as usize,
+            level as usize,
+            name as usize,
+            v.as_ptr() as usize,
+            v.len(),
+            0,
+        ],
+    )
+    .map(|_| ())
+}
+
 pub fn get_opt_int(fd: i32, level: u32, name: u32) -> SysResult<i32> {
     let mut v: i32 = 0;
     let mut len: u32 = 4;
@@ -445,11 +460,20 @@ pub fn parse_cidr(s: &str) -> Option<([u8; 4], Option<u8>)> {
     }
 }
 
-/// Looks a host name up: a dotted quad, `localhost`, then /etc/hosts.
+/// Looks a host name up: a dotted quad, /etc/hosts, `localhost`, then
+/// DNS (see `crate::dns`).
 pub fn resolve(name: &str) -> Option<[u8; 4]> {
     if let Some(ip) = parse_ip(name) {
         return Some(ip);
     }
+    if let Some(ip) = lookup_hosts(name) {
+        return Some(ip);
+    }
+    crate::dns::resolve_a(name).ok()?.first().copied()
+}
+
+/// Looks a name up in /etc/hosts (and `localhost`).
+pub fn lookup_hosts(name: &str) -> Option<[u8; 4]> {
     if let Ok(t) = crate::fs::read_to_string("/etc/hosts") {
         for l in t.lines() {
             let l = l.split('#').next().unwrap_or("");

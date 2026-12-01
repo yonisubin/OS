@@ -11,6 +11,7 @@ name = "apps"
 version = "0.1.0"
 dependencies = [
  "abi",
+ "net",
  "rxc",
  "textkit",
  "ulib",
@@ -93,6 +94,7 @@ name = "ulib"
 version = "0.1.0"
 dependencies = [
  "abi",
+ "net",
 ]
 
 [[package]]

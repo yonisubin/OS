@@ -338,6 +338,12 @@ pub fn setsockopt(fd: i32, level: u32, name: u32, val: usize, len: usize) -> KRe
         }
         read_user::<i32>(val)
     };
+    if (level, name) == (SOL_SOCKET, SO_BINDTODEVICE) {
+        let raw = copy_in(val, len.min(16))?;
+        let end = raw.iter().position(|&b| b == 0).unwrap_or(raw.len());
+        let dev = core::str::from_utf8(&raw[..end]).map_err(|_| Errno::EINVAL)?;
+        return s.bind_device(dev).map(|_| 0);
+    }
     let mut o = s.opts.lock();
     match (level, name) {
         (SOL_SOCKET, SO_REUSEADDR) => o.reuse_addr = int()? != 0,

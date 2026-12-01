@@ -654,6 +654,25 @@ impl InetSocket {
         self.st.lock().listening
     }
 
+    pub fn bind_device(&self, dev: &str) -> KResult<()> {
+        if crate::proc::current().inner.lock().euid != 0 {
+            return Err(Errno::EPERM);
+        }
+        let h = self.handle();
+        let udp = self.proto == P_UDP;
+        with(|s| {
+            let idx = if dev.is_empty() {
+                None
+            } else {
+                Some(s.iface_by_name(dev).ok_or(Errno::ENODEV)?)
+            };
+            if let (true, Some(u)) = (udp, h.and_then(|h| s.udp.get_mut(h))) {
+                u.bound_iface = idx;
+            }
+            Ok(())
+        })
+    }
+
     pub fn poll(&self) -> u16 {
         let st = self.st.lock();
         let (h, listening, shut_rd) = (st.h, st.listening, st.shut_rd);

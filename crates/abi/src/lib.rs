@@ -758,6 +758,7 @@ pub mod net {
     pub const SO_RCVBUF: u32 = 8;
     pub const SO_KEEPALIVE: u32 = 9;
     pub const SO_LINGER: u32 = 13;
+    pub const SO_BINDTODEVICE: u32 = 25;
     pub const SO_RCVTIMEO: u32 = 20;
     pub const SO_SNDTIMEO: u32 = 21;
     pub const SO_ACCEPTCONN: u32 = 30;

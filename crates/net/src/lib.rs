@@ -6,6 +6,8 @@
 
 extern crate alloc;
 
+pub mod dhcp;
+pub mod dns;
 pub mod stack;
 pub mod tcp;
 pub mod wire;

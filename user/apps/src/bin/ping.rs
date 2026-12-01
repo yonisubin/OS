@@ -167,7 +167,9 @@ pub fn main() -> i32 {
     let _ = sys::close(fd);
     let elapsed = time::uptime_ms() - start;
     println!("--- {host} ping statistics ---");
-    let loss = ((sent - received.min(sent)) * 100).checked_div(sent).unwrap_or(0);
+    let loss = ((sent - received.min(sent)) * 100)
+        .checked_div(sent)
+        .unwrap_or(0);
     println!(
         "{sent} packets transmitted, {received} received, {loss}% packet loss, time {elapsed}ms"
     );

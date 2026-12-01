@@ -261,6 +261,24 @@ Tests:
   - the selftest case `inet_loopback`, covering UDP with ephemeral ports and `ECONNREFUSED`, and TCP connection refused and 256 KiB each way between two processes;
   - scenario `12-net.txt`. Lines marked `@qemu` need QEMU's network and are skipped on rux-emu until N6.
 
+## N3: UDP, DHCP and DNS
+
+- **UDP sockets** came with N2. They have ephemeral ports, `SO_BROADCAST`, `ECONNREFUSED` after an ICMP port-unreachable on a connected socket, and now `SO_BINDTODEVICE` (root only), which sends broadcasts out of one interface before it has an address.
+- **Message formats** live in `crates/net` so they are tested on the host, and the emulator's gateway (N6) will reuse them for its DHCP and DNS server side:
+  - `dhcp.rs` encodes and decodes DHCP messages (type, mask, router, DNS servers, host and domain name, requested address, lease, server id);
+  - `dns.rs` builds queries and parses responses, including compressed names and A, NS, CNAME, PTR, MX and TXT records.
+- **`dhcpc`** sends DISCOVER and then REQUEST from 0.0.0.0:68 to the broadcast address. Each is sent up to four times, two seconds apart. It then sets the address, netmask and default route, and writes `/etc/resolv.conf`. `/etc/network.conf` now says `eth0 dhcp`, and `/etc/rc` runs `dhcpc -q` for such lines; static lines still work.
+- **Resolver** (`ulib::dns`):
+  - It queries the `nameserver`s from `/etc/resolv.conf` over UDP, two tries with a two-second timeout, and retries over TCP when the answer is truncated.
+  - `ulib::net::resolve` looks for a dotted quad first, then `/etc/hosts` and `localhost`, then DNS. So `ping`, `route` and the coming TCP tools all accept host names.
+- **Commands:**
+  - `nslookup` queries one server, by default the first in resolv.conf, with `-type=`; an address gets a reverse lookup.
+  - `host` answers from `/etc/hosts` first, then DNS (A and MX, or `-t TYPE`, or PTR for an address).
+- **Tests:**
+  - host tests for both message formats;
+  - the selftest case `dns_resolver`, where a child process serves DNS on 127.0.0.1:5353: one name over UDP, another truncated over UDP and answered over TCP;
+  - scenario `13-dhcp-dns.txt`, covering the boot-time lease, resolv.conf, `dhcpc -n`, refusal for non-root users and a resolver timeout.
+
 ## Source map
 
 | Path | Purpose |

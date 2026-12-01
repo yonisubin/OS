@@ -179,6 +179,15 @@ impl Socket {
         }
     }
 
+    /// SO_BINDTODEVICE: sends and receives through one interface only
+    /// (empty name: any).
+    pub fn bind_device(&self, dev: &str) -> KResult<()> {
+        match &self.proto {
+            Proto::Unix(_) => Err(Errno::ENOPROTOOPT),
+            Proto::Inet(i) => i.bind_device(dev),
+        }
+    }
+
     pub fn is_listening(&self) -> bool {
         match &self.proto {
             Proto::Unix(u) => u.is_listening(),
