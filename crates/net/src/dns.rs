@@ -87,6 +87,39 @@ pub fn build_query(id: u16, name: &str, qtype: u16) -> Option<Vec<u8>> {
     (m.len() <= 512).then_some(m)
 }
 
+/// Parses a query: (id, name, type).
+pub fn parse_query(m: &[u8]) -> Option<(u16, String, u16)> {
+    if m.len() < 12 || m[2] & 0x80 != 0 || u16::from_be_bytes([m[4], m[5]]) == 0 {
+        return None;
+    }
+    let (name, p) = read_name(m, 12)?;
+    let t = m.get(p..p + 2)?;
+    Some((
+        u16::from_be_bytes([m[0], m[1]]),
+        name,
+        u16::from_be_bytes([t[0], t[1]]),
+    ))
+}
+
+/// Builds the response to `query` with these IPv4 addresses (A records;
+/// none for other types) and response code.
+pub fn build_response(query: &[u8], addrs: &[[u8; 4]], rcode: u8) -> Option<Vec<u8>> {
+    let (_, _, qtype) = parse_query(query)?;
+    let (_, end) = read_name(query, 12)?;
+    let mut r = query.get(..end + 4)?.to_vec();
+    r[2] = 0x81 | (query[2] & 0x01);
+    r[3] = 0x80 | (rcode & 0x0f);
+    r[4..6].copy_from_slice(&1u16.to_be_bytes());
+    let addrs = if qtype == TYPE_A { addrs } else { &[] };
+    r[6..8].copy_from_slice(&(addrs.len() as u16).to_be_bytes());
+    r[8..12].fill(0);
+    for a in addrs {
+        r.extend_from_slice(&[0xc0, 12, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4]);
+        r.extend_from_slice(a);
+    }
+    Some(r)
+}
+
 /// Reads a possibly compressed name at `pos`; returns it and the
 /// position after it.
 fn read_name(m: &[u8], mut pos: usize) -> Option<(String, usize)> {
@@ -211,5 +244,20 @@ mod tests {
         assert_eq!(a.answers[1].name, "web.example.com");
         assert_eq!(a.answers[1].data, Data::A([93, 184, 216, 34]));
         assert!(parse_response(&r, 0x9999).is_none());
+    }
+
+    #[test]
+    fn server_side() {
+        let q = build_query(7, "host.example", TYPE_A).unwrap();
+        assert_eq!(
+            parse_query(&q),
+            Some((7, String::from("host.example"), TYPE_A))
+        );
+        let r = build_response(&q, &[[1, 2, 3, 4], [5, 6, 7, 8]], 0).unwrap();
+        let a = parse_response(&r, 7).unwrap();
+        assert_eq!(a.answers.len(), 2);
+        assert_eq!(a.answers[1].data, Data::A([5, 6, 7, 8]));
+        let nx = build_response(&q, &[], NXDOMAIN).unwrap();
+        assert_eq!(parse_response(&nx, 7).unwrap().rcode, NXDOMAIN);
     }
 }

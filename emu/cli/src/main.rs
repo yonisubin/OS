@@ -1,9 +1,14 @@
 //! rux-emu: boot Rux32 in the built-in RV32 emulator.
 //!
-//!   rux-emu [--disk disk.img] [--append "args"] [--mem MiB] kernel.elf
+//!   rux-emu [--disk disk.img] [--append "args"] [--mem MiB]
+//!           [--no-net] [--hostfwd tcp:[ADDR]:HOSTPORT-:GUESTPORT] kernel.elf
 //!
 //! The console is the terminal (raw mode when interactive). Quit with
-//! Ctrl-A then X. Disk writes are saved back to the image file.
+//! Ctrl-A then X. Disk writes are saved back to the image file. The guest
+//! has a network card connected to a built-in gateway that reaches the
+//! internet through the host's sockets (see `hostnet.rs`).
+
+mod hostnet;
 
 use rux_emu_core::{Config, Machine, RunState};
 use std::io::{IsTerminal, Read, Write};
@@ -11,7 +16,7 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 fn usage() -> ! {
-    eprintln!("usage: rux-emu --user prog [args]\n       rux-emu [--disk disk.img] [--append \"args\"] [--mem MiB] [--timeout secs] kernel.elf");
+    eprintln!("usage: rux-emu --user prog [args]\n       rux-emu [--disk disk.img] [--append \"args\"] [--mem MiB] [--timeout secs]\n               [--no-net] [--hostfwd tcp:[addr]:hostport-:guestport] kernel.elf");
     std::process::exit(2);
 }
 
@@ -74,8 +79,21 @@ fn main() {
     let mut mem = 128u32;
     let mut kernel_path = None;
     let mut timeout: Option<f64> = None;
+    let mut net = true;
+    let mut forwards = Vec::new();
     while let Some(a) = args.next() {
         match a.as_str() {
+            "--no-net" => net = false,
+            "--hostfwd" => {
+                let spec = args.next().unwrap_or_else(|| usage());
+                match hostnet::parse_hostfwd(&spec) {
+                    Ok(f) => forwards.push(f),
+                    Err(e) => {
+                        eprintln!("rux-emu: {e}");
+                        std::process::exit(2);
+                    }
+                }
+            }
             "--disk" => disk_path = Some(args.next().unwrap_or_else(|| usage())),
             "--append" => append = args.next().unwrap_or_else(|| usage()),
             "--timeout" => timeout = args.next().and_then(|t| t.parse().ok()),
@@ -119,6 +137,18 @@ fn main() {
         }
     });
 
+    let mut backend: Option<Box<dyn rux_emu_core::netgw::Backend>> = if net {
+        match hostnet::HostBackend::new(&forwards) {
+            Ok(b) => Some(Box::new(b)),
+            Err(e) => {
+                eprintln!("rux-emu: {e}");
+                std::process::exit(1);
+            }
+        }
+    } else {
+        None
+    };
+
     let raw = RawTerminal::enable();
     let start = Instant::now();
     let mut out = std::io::stdout();
@@ -129,12 +159,16 @@ fn main() {
             disk: disk.clone(),
             bootargs: append.clone(),
             ram_mb: mem,
+            net,
         };
         let mut m = Machine::new(&cfg).unwrap_or_else(|e| {
             drop(RawTerminal(false));
             eprintln!("rux-emu: cannot load kernel: {e:?}");
             std::process::exit(1)
         });
+        if let Some(b) = backend.take() {
+            m.set_net_backend(b);
+        }
         let save = |m: &mut Machine| {
             if let Some(p) = &disk_path {
                 let dirty = m.take_dirty_sectors();
@@ -218,6 +252,7 @@ fn main() {
                 }
                 RunState::Reboot => {
                     save(&mut m);
+                    backend = m.take_net_backend();
                     if disk.is_some() {
                         disk = Some(m.disk().to_vec());
                     }

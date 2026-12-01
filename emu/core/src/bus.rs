@@ -5,6 +5,8 @@ pub const UART_BASE: u32 = 0x1000_0000;
 pub const UART_IRQ: u32 = 10;
 pub const VIRTIO_BASE: u32 = 0x1000_1000;
 pub const VIRTIO_IRQ: u32 = 1;
+pub const NET_BASE: u32 = 0x1000_2000;
+pub const NET_IRQ: u32 = 2;
 pub const PLIC_BASE: u32 = 0x0c00_0000;
 pub const PLIC_SIZE: u32 = 0x60_0000;
 pub const RTC_BASE: u32 = 0x0010_1000;
@@ -397,6 +399,7 @@ pub struct Bus {
     pub uart: Uart,
     pub plic: Plic,
     pub blk: VirtioBlk,
+    pub net: Option<crate::virtio_net::VirtioNet>,
     /// Wall-clock time in ns since the epoch (for the RTC).
     pub realtime_ns: u64,
     pub power: Power,
@@ -410,6 +413,7 @@ impl Bus {
             uart: Uart::default(),
             plic: Plic::default(),
             blk: VirtioBlk::default(),
+            net: None,
             realtime_ns: 0,
             power: Power::Running,
         }
@@ -466,6 +470,9 @@ impl Bus {
         match pa {
             UART_BASE..=0x1000_00ff => Some(self.uart.read(pa - UART_BASE) as u32),
             VIRTIO_BASE..=0x1000_1fff => Some(self.blk.read(pa - VIRTIO_BASE)),
+            NET_BASE..=0x1000_2fff if self.net.is_some() => {
+                Some(self.net.as_mut().unwrap().read(pa - NET_BASE))
+            }
             // Other virtio slots QEMU would have: report "no device".
             0x1000_2000..=0x1000_8fff => Some(if pa & 0xfff == 0 { 0x7472_6976 } else { 0 }),
             PLIC_BASE..=0x0c5f_ffff => Some(self.plic.read(pa - PLIC_BASE)),
@@ -489,6 +496,13 @@ impl Bus {
                 self.blk.write(pa - VIRTIO_BASE, v);
                 self.blk.process(&mut self.ram);
             }
+            NET_BASE..=0x1000_2fff if self.net.is_some() => {
+                let n = self.net.as_mut().unwrap();
+                n.write(pa - NET_BASE, v);
+                if n.tx_kick {
+                    n.process_tx(&mut self.ram);
+                }
+            }
             0x1000_2000..=0x1000_8fff => {}
             PLIC_BASE..=0x0c5f_ffff => self.plic.write(pa - PLIC_BASE, v),
             RTC_BASE..=0x0010_1fff => {}
@@ -511,6 +525,8 @@ impl Bus {
         self.plic.set_level(UART_IRQ, u);
         let b = self.blk.int_status != 0;
         self.plic.set_level(VIRTIO_IRQ, b);
+        let n = self.net.as_ref().is_some_and(|n| n.int_status != 0);
+        self.plic.set_level(NET_IRQ, n);
         self.plic.seip()
     }
 }

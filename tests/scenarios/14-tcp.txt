@@ -1,18 +1,20 @@
 # TCP tools over loopback: nc server and client, port checks, netstat.
+# `up PORT` waits until a server listens on PORT (instead of sleeping).
+> up() { n=0; until netstat -lntu | grep -q ":$1 "; do sleep 0.1; n=$((n+1)); [ $n -gt 100 ] && return 1; done; }
 > nc -l 127.0.0.1 7777 > /tmp/got.txt &
-> sleep 0.5; echo hello over tcp | nc 127.0.0.1 7777; wait
+> up 7777; echo hello over tcp | nc 127.0.0.1 7777; wait
 > cat /tmp/got.txt
 < hello over tcp
 # A two-way exchange: the server answers what the client sent.
-> (echo pong | nc -l -p 7778 > /tmp/srv.txt) & sleep 0.5
+> (echo pong | nc -l -p 7778 > /tmp/srv.txt) & up 7778
 > echo ping | nc localhost 7778; wait; cat /tmp/srv.txt
 < pong
 < ping
 # A bigger transfer, checked end to end.
-> seq 1 20000 > /tmp/big; nc -l 7779 > /tmp/big2 & sleep 0.5
+> seq 1 20000 > /tmp/big; nc -l 7779 > /tmp/big2 & up 7779
 > nc 127.0.0.1 7779 < /tmp/big; wait; cmp /tmp/big /tmp/big2 && echo same
 < same
-> nc -l 7780 & sleep 0.5
+> nc -l 7780 & up 7780
 > netstat -tln
 < 0.0.0.0:7780
 > ss -tl
@@ -21,13 +23,13 @@
 < succeeded
 < Connection refused
 # UDP.
-> nc -u -l -w 2 127.0.0.1 7790 > /tmp/udp.txt & sleep 0.5
+> nc -u -l -w 5 127.0.0.1 7790 > /tmp/udp.txt & up 7790
 > echo datagram | nc -u -q 1 127.0.0.1 7790; wait; cat /tmp/udp.txt
 < datagram
 > netstat -x | head -3
 < Active
 # telnet against a plain text service.
-> echo welcome | nc -l -q 1 2323 & sleep 0.5
+> echo welcome | nc -l -q 1 2323 & up 2323
 > telnet 127.0.0.1 2323 < /dev/null; wait
 < Connected to 127.0.0.1.
 < welcome

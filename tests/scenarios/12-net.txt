@@ -1,5 +1,5 @@
-# Networking: loopback everywhere; the virtio-net interface on QEMU
-# (10.0.2.15, with QEMU's gateway at 10.0.2.2).
+# Networking: loopback, and the virtio-net interface (10.0.2.15, with
+# the gateway at 10.0.2.2: QEMU's, or rux-emu's built-in one).
 > ifconfig lo
 < inet 127.0.0.1  netmask 255.0.0.0
 > ping -c 3 127.0.0.1
@@ -12,17 +12,17 @@
 < arp
 > su user -c 'ifconfig lo down'
 < Operation not permitted
-@qemu > ip addr show dev eth0
-@qemu < inet 10.0.2.15/24 scope global
-@qemu > ip route
-@qemu < default via 10.0.2.2 dev eth0
-@qemu > ping -c 2 gateway
-@qemu < 2 packets transmitted, 2 received
-@qemu > arp -n
-@qemu < 10.0.2.2
-@qemu > route del default && ping -c 1 8.8.8.8
-@qemu < Network is unreachable
-@qemu > route add default gw 10.0.2.2 && route -n
-@qemu < default
-@qemu > ifconfig eth0
-@qemu < RX packets
+> ip addr show dev eth0
+< inet 10.0.2.15/24 scope global
+> ip route
+< default via 10.0.2.2 dev eth0
+> ping -c 2 gateway
+< 2 packets transmitted, 2 received
+> arp -n
+< 10.0.2.2
+> route del default && ping -c 1 8.8.8.8
+< Network is unreachable
+> route add default gw 10.0.2.2 && route -n
+< default
+> ifconfig eth0
+< RX packets

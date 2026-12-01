@@ -30,6 +30,16 @@ async function run(name, contextOptions, { selftest }) {
   await waitText(page, "web-ok-42", 60000);
   console.log(`[${name}] command output ok`);
 
+  // Networking: the guest fetches this site's version.json through the
+  // gateway's HTTP proxy (fetch() in the worker). The test site runs on
+  // 127.0.0.1, which the guest treats as itself (no_proxy), so the URL
+  // spells it 127.1: the browser reads that as the same origin.
+  const vurl = new URL("version.json", url).href.replace("//127.0.0.1", "//127.1");
+  // Upper-cased so the echo of the command line cannot match.
+  await typeLine(page, `wget -q -O - ${vurl} | tr a-z A-Z`);
+  await waitText(page, '"RAM_MB":', 60000);
+  console.log(`[${name}] wget through the browser gateway ok`);
+
   // Persistence: write a file, reload the page, read it back.
   await typeLine(page, `echo saved-${name} > ~/web.txt; sync; echo written`);
   await waitText(page, "\nwritten", 60000);

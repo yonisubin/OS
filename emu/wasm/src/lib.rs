@@ -4,8 +4,17 @@
 //! drives the machine with `machine_run` and reads output and dirty disk
 //! sectors from linear memory. See `web/worker.js`.
 
+mod webnet;
+
+use rux_emu_core::netgw::Event;
 use rux_emu_core::{Config, Machine, RunState};
 use std::cell::RefCell;
+
+/// Connects a new machine's network card to the browser backend.
+fn attach_net(m: &mut Machine) {
+    let net = webnet::NET.with(|n| n.clone());
+    m.set_net_backend(Box::new(webnet::WebBackend(net)));
+}
 
 struct State {
     machine: Option<Machine>,
@@ -90,9 +99,11 @@ pub unsafe extern "C" fn machine_new(
             disk: (!disk.is_empty()).then_some(disk),
             bootargs: s.bootargs.clone(),
             ram_mb,
+            net: true,
         };
         match Machine::new(&cfg) {
-            Ok(m) => {
+            Ok(mut m) => {
+                attach_net(&mut m);
                 s.machine = Some(m);
                 1
             }
@@ -125,9 +136,11 @@ pub unsafe extern "C" fn machine_reboot(args: *const u8, args_len: usize) -> u32
             disk,
             bootargs: s.bootargs.clone(),
             ram_mb: s.ram_mb,
+            net: true,
         };
         match Machine::new(&cfg) {
-            Ok(m) => {
+            Ok(mut m) => {
+                attach_net(&mut m);
                 s.machine = Some(m);
                 1
             }
@@ -240,4 +253,52 @@ pub extern "C" fn disk_ptr() -> *const u8 {
 #[no_mangle]
 pub extern "C" fn disk_len() -> usize {
     STATE.with(|s| s.borrow().machine.as_ref().map_or(0, |m| m.disk().len()))
+}
+
+// ---- the browser network backend (see webnet.rs) ----
+
+/// Takes the next HTTP request for `fetch`: returns its id (0: none) and
+/// leaves it serialized at `net_request_ptr`/`net_request_len`.
+#[no_mangle]
+pub extern "C" fn net_next_request() -> u32 {
+    webnet::NET.with(|n| {
+        let mut n = n.borrow_mut();
+        match n.pending.pop_front() {
+            Some((id, r)) => {
+                n.current = webnet::serialize(&r);
+                id as u32
+            }
+            None => 0,
+        }
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn net_request_ptr() -> *const u8 {
+    webnet::NET.with(|n| n.borrow().current.as_ptr())
+}
+
+#[no_mangle]
+pub extern "C" fn net_request_len() -> usize {
+    webnet::NET.with(|n| n.borrow().current.len())
+}
+
+/// Delivers the response to request `id`. `meta` holds the reason phrase
+/// and the headers (see `webnet::response`).
+///
+/// # Safety
+/// The pointers must describe readable buffers of the given lengths.
+#[no_mangle]
+pub unsafe extern "C" fn net_response(
+    id: u32,
+    status: u32,
+    meta: *const u8,
+    meta_len: usize,
+    body: *const u8,
+    body_len: usize,
+) {
+    // SAFETY: forwarded from the caller.
+    let (meta, body) = unsafe { (bytes(meta, meta_len), bytes(body, body_len)) };
+    let r = webnet::response(status, &meta, body);
+    webnet::NET.with(|n| n.borrow_mut().events.push(Event::Http(id as u64, r)));
 }

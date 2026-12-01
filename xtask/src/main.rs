@@ -496,6 +496,11 @@ pub fn qemu(m: &Machine) -> Command {
         if !m.append.is_empty() {
             c.args(["--append", m.append]);
         }
+        for o in m.net_opts {
+            if let Some(f) = o.strip_prefix("hostfwd=") {
+                c.args(["--hostfwd", f]);
+            }
+        }
         c.arg(m.kernel);
         return c;
     }

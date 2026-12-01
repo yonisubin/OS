@@ -91,7 +91,7 @@ fn illegal_instruction_traps_to_stvec() {
 
 #[test]
 fn device_tree_parses() {
-    let dtb = crate::fdt::machine_dtb(128 << 20, "quiet", true);
+    let dtb = crate::fdt::machine_dtb(128 << 20, "quiet", true, true);
     // Spot-check the header and that strings are present.
     assert_eq!(&dtb[..4], &[0xd0, 0x0d, 0xfe, 0xed]);
     let s = String::from_utf8_lossy(&dtb);

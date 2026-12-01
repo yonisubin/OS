@@ -8,7 +8,9 @@
 pub mod bus;
 pub mod cpu;
 pub mod fdt;
+pub mod netgw;
 pub mod user;
+pub mod virtio_net;
 
 use bus::{Bus, Power, RAM_BASE};
 use cpu::{Cpu, Event};
@@ -35,13 +37,19 @@ pub struct Config {
     pub disk: Option<Vec<u8>>,
     pub bootargs: String,
     pub ram_mb: u32,
+    /// Attach a network card, connected to the gateway (`netgw`).
+    pub net: bool,
 }
+
+/// The guest's MAC address (the same as QEMU's default).
+pub const GUEST_MAC: [u8; 6] = [0x52, 0x54, 0x00, 0x12, 0x34, 0x56];
 
 pub struct Machine {
     pub cpu: Cpu,
     pub bus: Bus,
     /// Monotonic host time (ns) at boot.
     boot_ns: Option<u64>,
+    gateway: Option<netgw::Gateway>,
 }
 
 #[derive(Debug)]
@@ -89,7 +97,10 @@ impl Machine {
         if let Some(d) = &cfg.disk {
             bus.blk.disk = d.clone();
         }
-        let dtb = fdt::machine_dtb(ram as u32, &cfg.bootargs, cfg.disk.is_some());
+        let dtb = fdt::machine_dtb(ram as u32, &cfg.bootargs, cfg.disk.is_some(), cfg.net);
+        if cfg.net {
+            bus.net = Some(virtio_net::VirtioNet::new(GUEST_MAC));
+        }
         // Like QEMU, put the DTB near the end of RAM (2 MiB below the top).
         let dtb_addr = RAM_BASE + ram as u32 - 0x20_0000;
         let o = (dtb_addr - RAM_BASE) as usize;
@@ -102,7 +113,48 @@ impl Machine {
             cpu,
             bus,
             boot_ns: None,
+            gateway: cfg
+                .net
+                .then(|| netgw::Gateway::new(Box::new(netgw::NoBackend))),
         })
+    }
+
+    /// Connects the network card to the outside world through `backend`
+    /// (the default reaches only the gateway's own services).
+    pub fn set_net_backend(&mut self, backend: Box<dyn netgw::Backend>) {
+        if self.gateway.is_some() {
+            self.gateway = Some(netgw::Gateway::new(backend));
+        }
+    }
+
+    /// Takes the backend back (to reuse it after a reboot).
+    pub fn take_net_backend(&mut self) -> Option<Box<dyn netgw::Backend>> {
+        self.gateway.take().map(|g| g.into_backend())
+    }
+
+    /// Moves frames between the network card and the gateway, and runs
+    /// the gateway.
+    fn pump_net(&mut self, now_ms: u64) {
+        let (Some(gw), Some(dev)) = (self.gateway.as_mut(), self.bus.net.as_mut()) else {
+            return;
+        };
+        if dev.tx_kick {
+            dev.process_tx(&mut self.bus.ram);
+        }
+        while let Some(f) = dev.tx.pop_front() {
+            gw.input(&f);
+        }
+        gw.poll(now_ms);
+        dev.rx.extend(gw.take_frames());
+        if dev.ready() {
+            dev.process_rx(&mut self.bus.ram);
+        }
+    }
+
+    /// Whether the network needs attention soon.
+    fn net_busy(&self) -> bool {
+        self.gateway.as_ref().is_some_and(|g| g.busy())
+            || self.bus.net.as_ref().is_some_and(|n| !n.rx.is_empty())
     }
 
     /// Feeds keyboard input to the UART.
@@ -135,9 +187,20 @@ impl Machine {
         let elapsed = mono_ns.saturating_sub(boot);
         self.cpu.time = elapsed / (1_000_000_000 / TIMEBASE_HZ);
         self.bus.realtime_ns = real_ns;
+        let now_ms = elapsed / 1_000_000;
+        self.pump_net(now_ms);
         let mut n = 0;
         while n < budget {
             if n % 64 == 0 {
+                if n % 16384 == 0
+                    || self
+                        .bus
+                        .net
+                        .as_ref()
+                        .is_some_and(|d| d.tx_kick || !d.tx.is_empty())
+                {
+                    self.pump_net(now_ms);
+                }
                 self.cpu.seip = self.bus.update_interrupts();
             }
             match self.cpu.step(&mut self.bus) {
@@ -147,14 +210,19 @@ impl Machine {
                     self.cpu.seip = self.bus.update_interrupts();
                 }
                 Event::Wfi => {
+                    self.pump_net(now_ms);
                     self.cpu.seip = self.bus.update_interrupts();
                     if !self.cpu.wake_pending() {
                         let wake_ticks = self.cpu.stimecmp;
-                        let wake_ns = if wake_ticks == u64::MAX {
+                        let mut wake_ns = if wake_ticks == u64::MAX {
                             mono_ns + 1_000_000_000
                         } else {
                             boot + wake_ticks.saturating_mul(1_000_000_000 / TIMEBASE_HZ)
                         };
+                        // Network traffic in flight: look again soon.
+                        if self.net_busy() {
+                            wake_ns = wake_ns.min(mono_ns + 2_000_000);
+                        }
                         return RunState::Idle {
                             wake_at_ns: wake_ns,
                         };

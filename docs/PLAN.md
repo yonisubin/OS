@@ -290,7 +290,7 @@ Phase 2 (a complete basic system, then networking):
 | N3 DHCP client, DNS resolver, nslookup/host | Done |
 | N4 TCP keep-alive, nc, telnet, netstat/ss | Done |
 | N5 wget, curl, httpd, tftp, ntpdate; host test fixtures | Done |
-| N6 networking in rux-emu (desktop and browser gateway) | Planned |
+| N6 networking in rux-emu: virtio-net, NAT gateway (DHCP, DNS, TCP/UDP), host sockets on desktop, `fetch` proxy in the browser | Done |
 | N7 TLS in the guest | Stretch |
 
 Where the work differs from the plan:

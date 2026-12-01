@@ -3,6 +3,9 @@
 # so QEMU is not needed.
 #
 #   rux32            boot Rux32 (your disk: $RUX32_DATA/disk.img)
+#   rux32 run OPTS   boot with extra rux-emu options, for example
+#                    --hostfwd tcp:8080-:80 (host port 8080 to the guest's 80)
+#                    or --no-net
 #   rux32 test       boot a scratch copy in test mode and run the self-tests
 #   rux32 reset      replace your disk with a fresh one
 #   rux32 version    print the installed version
@@ -20,11 +23,12 @@ FRESH_DISK="$HERE/share/disk.img"
 DATA="${RUX32_DATA:-$HOME/.rux32}"
 
 case "${1:-run}" in
-run)
+run | --*)
+    [ "${1:-}" = run ] && shift
     mkdir -p "$DATA"
     [ -f "$DATA/disk.img" ] || cp "$FRESH_DISK" "$DATA/disk.img"
     echo "Rux32: starting (quit with Ctrl-A then X; type 'poweroff' to shut down)"
-    exec "$EMU" --disk "$DATA/disk.img" "$KERNEL"
+    exec "$EMU" "$@" --disk "$DATA/disk.img" "$KERNEL"
     ;;
 test)
     tmp=$(mktemp "${TMPDIR:-/tmp}/rux32-test.XXXXXX")

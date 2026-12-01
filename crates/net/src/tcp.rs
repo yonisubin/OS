@@ -355,9 +355,12 @@ impl Tcp {
         for (i, b) in c.rcv_buf.drain(..n).enumerate() {
             buf[i] = b;
         }
-        // Window update when it has opened noticeably.
+        // Window update when it has opened noticeably (pointless once the
+        // peer has finished sending).
         let w = c.rcv_window();
-        if w >= c.last_adv + c.mss.max(RCV_CAP / 4) || (c.last_adv < c.mss && w >= c.mss) {
+        if !c.fin_received
+            && (w >= c.last_adv + c.mss.max(RCV_CAP / 4) || (c.last_adv < c.mss && w >= c.mss))
+        {
             c.ack_now = true;
             self.output(now, h);
         }
@@ -515,6 +518,22 @@ impl Tcp {
             })
     }
 
+    /// Whether a segment from `src:sport` to `dst:dport` belongs to an
+    /// existing connection or listener.
+    pub fn has_conn_for(&self, src: Ip, dst: Ip, sport: u16, dport: u16) -> bool {
+        let h = TcpHdr {
+            src_port: sport,
+            dst_port: dport,
+            seq: 0,
+            ack: 0,
+            flags: 0,
+            window: 0,
+            mss: None,
+            wscale: None,
+        };
+        self.find(src, dst, &h).is_some()
+    }
+
     fn segment(&mut self, now: u64, src: Ip, dst: Ip, h: &TcpHdr, data: &[u8]) {
         let Some(id) = self.find(src, dst, h) else {
             send_rst(&mut self.out, src, dst, h, data.len());
@@ -663,6 +682,10 @@ impl Tcp {
             return;
         }
         if h.flags & TCP_RST != 0 {
+            // RFC 1337: a reset cannot cut TIME-WAIT short.
+            if c.state == State::TimeWait {
+                return;
+            }
             if c.state == State::SynRcvd && c.parent.is_some() {
                 self.conns.remove(id);
                 return;

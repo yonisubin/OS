@@ -66,6 +66,9 @@ dependencies = [
 [[package]]
 name = "rux-emu-core"
 version = "0.1.0"
+dependencies = [
+ "net",
+]
 
 [[package]]
 name = "rux-emu-wasm"

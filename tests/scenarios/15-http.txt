@@ -1,5 +1,5 @@
-# Network applications: httpd, wget and curl over loopback, then (on
-# QEMU) the host's test server, QEMU's TFTP server and a forwarded port.
+# Network applications: httpd, wget and curl over loopback, then the
+# host's test server, a forwarded port and (on QEMU) its TFTP server.
 > mkdir -p /tmp/www/sub && echo 'served file' > /tmp/www/a.txt && echo deep > /tmp/www/sub/b.txt
 > httpd -p 8080 -h /tmp/www
 < serving /tmp/www on port 8080
@@ -22,23 +22,23 @@
 < served file
 > su user -c 'httpd -f -p 80'
 < Permission denied
-@qemu ?get /a.txt served file
+?get /a.txt served file
 # The host's test server, reached through QEMU's gateway.
-@qemu > wget -q -O - http://{{HTTP}}/hello.txt
-@qemu < hello from the host
-@qemu > wget -q -O /tmp/big.bin http://{{HTTP}}/big.bin && sha256sum /tmp/big.bin
-@qemu < {{BIG_SHA256}}
-@qemu > curl -s -L http://{{HTTP}}/redirect
-@qemu < hello from the host
-@qemu > curl -s http://{{HTTP}}/chunked
-@qemu < chunk two
-@qemu > curl -s -H 'X-Test: yes' -d 'a=1' http://{{HTTP}}/echo
-@qemu < method POST
-@qemu < X-Test: yes
-@qemu < body a=1
+> wget -q -O - http://{{HTTP}}/hello.txt
+< hello from the host
+> wget -q -O /tmp/big.bin http://{{HTTP}}/big.bin && sha256sum /tmp/big.bin
+< {{BIG_SHA256}}
+> curl -s -L http://{{HTTP}}/redirect
+< hello from the host
+> curl -s http://{{HTTP}}/chunked
+< chunk two
+> curl -s -H 'X-Test: yes' -d 'a=1' http://{{HTTP}}/echo
+< method POST
+< X-Test: yes
+< body a=1
 # A proxy gets the absolute URL.
-@qemu > http_proxy=http://{{HTTP}} wget -q -O - http://nowhere.invalid/hello.txt
-@qemu < hello from the host
+> http_proxy=http://{{HTTP}} wget -q -O - http://nowhere.invalid/hello.txt
+< hello from the host
 @qemu > tftp -g -r boot.txt -l /tmp/boot.txt 10.0.2.2 && wc -l /tmp/boot.txt
 @qemu < 100 /tmp/boot.txt
 > ntpdate -q 127.0.0.1

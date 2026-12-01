@@ -311,6 +311,26 @@ Tests:
   - On both machines, over loopback: `httpd` with `wget`/`curl` (files, directory listings, HEAD, 404 with `-f`, the directory redirect) and the root-only ports.
   - On QEMU: downloads from the host, checksummed; the redirect, chunked, POST and proxy cases; a TFTP download; and the host fetching from the guest's `httpd`.
 
+## N6: networking in rux-emu (desktop and browser)
+
+- **Device:** `emu/core/src/virtio_net.rs` is a modern virtio-net MMIO device at 0x1000_2000 (IRQ 2, in the generated device tree). It has the MAC feature, a receive and a transmit queue, and a backlog for frames waiting on receive buffers. The machine passes frames between it and the gateway at the start of each run slice, when the guest transmits, and while it idles. When traffic is in flight, idle waits are capped at 2 ms.
+- **Gateway** (`emu/core/src/netgw.rs`): a `net::Stack` in the new *promiscuous* mode.
+  - In that mode the stack accepts packets for any address and answers ARP for the other addresses on 10.0.2.0/24. It holds the SYNs of connections nobody listens for until the owner admits or refuses them (`tcp_admit`/`tcp_refuse`). It also queues UDP datagrams and echo requests that no socket wants.
+  - On top of that, the gateway is 10.0.2.2 and serves DHCP (10.0.2.15/24, router 10.0.2.2, DNS 10.0.2.3, like QEMU). It answers DNS at 10.0.2.3 for A records through the backend, answers pings to itself, and relays TCP and UDP to any address.
+  - A guest connection is accepted only once the backend's connection succeeds, so a closed remote port gives the guest `ECONNREFUSED`.
+- **Backends** implement `netgw::Backend` (non-blocking calls, results as events):
+  - **Desktop** (`emu/cli/src/hostnet.rs`): host `TcpStream`s and `UdpSocket`s with a reader thread each. Names go through the host resolver. 10.0.2.2 means the host's loopback. Ping is answered when the host accepts or refuses a TCP connection on port 80 or 443, so no privileges are needed. `--hostfwd tcp:[ADDR]:HOSTPORT-:GUESTPORT` forwards host ports into the guest. Networking is on by default (`--no-net` turns it off), and `rux32 run --hostfwd ...` passes such options through.
+  - **Browser** (`emu/wasm/src/webnet.rs` with `web/worker.js`): a page can only use `fetch`, so 10.0.2.2:3128 is an HTTP proxy.
+    - The gateway parses each proxy request (absolute URL, headers, body). The worker performs it with `fetch()`, dropping headers a page may not set, and the response goes back as HTTP/1.1 with a `Content-Length`. HTTPS works because the browser does the TLS.
+    - Requests the browser blocks (CORS) or cannot reach get a 502 that explains why.
+    - Names resolve to stand-in addresses in 198.18.0.0/15, which also answer pings.
+    - The page boots with `net.proxy=http://10.0.2.2:3128`. `/etc/profile` turns that into `http_proxy`/`https_proxy`, with `no_proxy` for the guest's own addresses.
+- **TCP fixes found on the way:** no window updates after the peer's FIN (they drew resets from a peer that had already finished), and a RST no longer cuts TIME-WAIT short (RFC 1337).
+- **Tests:**
+  - host tests of the gateway against a guest stack and a scripted backend: the DHCP lease; DNS answers and NXDOMAIN; UDP NAT; pings to the gateway, the DNS address and outside; 200 kB through TCP NAT and a refused connection; the browser proxy, including a bad request; and port forwarding;
+  - scenarios 12–15 now run their network steps on rux-emu too, including the host's test server and `?get` through `--hostfwd`. Only the TFTP step remains QEMU-only;
+  - the web test fetches the site's own `version.json` with `wget` from inside the guest on both the desktop and phone profiles.
+
 ## Source map
 
 | Path | Purpose |
@@ -332,6 +352,8 @@ Tests:
 | `kernel/src/proc/` | Tasks, context switch, scheduler |
 | `kernel/src/sync/{wait,mutex}.rs` | Wait queues, sleeping mutex |
 | `emu/core`, `emu/cli` | rux-emu emulator library and command-line front end |
+| `emu/core/src/{virtio_net,netgw}.rs` | Emulated network card and the NAT gateway |
+| `emu/cli/src/hostnet.rs`, `emu/wasm/src/webnet.rs` | Gateway backends: host sockets, browser `fetch` |
 | `crates/rxc`, `tools/rxc` | The rxc compiler and its host front end |
 | `tests/rxc/` | rxc golden programs (valid Rust) |
 | `crates/net` | TCP/IP stack (Ethernet, ARP, IPv4, ICMP, UDP, TCP) |

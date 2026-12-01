@@ -38,8 +38,9 @@ Releases come with ready-made bundles that include the `rux-emu` emulator, so yo
 ```sh
 # Linux and macOS
 curl -fsSL https://raw.githubusercontent.com/yonisubin/OS/HEAD/install/install.sh | sh
-rux32          # boot (your disk is kept in ~/.rux32)
+rux32          # boot (your disk is kept in ~/.rux32); the guest has internet
 rux32 test     # run the self-tests
+rux32 run --hostfwd tcp:8080-:80   # also forward host port 8080 to the guest
 ```
 
 ```powershell
@@ -59,7 +60,7 @@ These need a published release: push a tag such as `v1.0.0` and `.github/workflo
 cargo xtask web serve      # then open http://127.0.0.1:8032
 ```
 
-The same kernel runs in the page on `rux-emu` compiled to WebAssembly. Files you create are saved in the browser, a key bar helps on phones, and **Run self-test** checks the system. To publish it, enable GitHub Pages for the repository (Settings, Pages, Source: GitHub Actions). The `Web version` workflow then deploys it on pushes to the default branch.
+The same kernel runs in the page on `rux-emu` compiled to WebAssembly. Files you create are saved in the browser, a key bar helps on phones, and **Run self-test** checks the system. The guest's `wget` and `curl` work through a built-in HTTP proxy that uses the browser's `fetch`, so HTTPS works too. A web page can only reach its own site and sites that allow cross-origin requests (CORS). To publish it, enable GitHub Pages for the repository (Settings, Pages, Source: GitHub Actions). The `Web version` workflow then deploys it on pushes to the default branch.
 
 <img src="docs/screenshot-phone.png" alt="Rux32 running on a phone-sized screen" width="280">
 
@@ -123,7 +124,7 @@ ping -c 3 gateway          # QEMU's gateway (ping 127.0.0.1 works everywhere)
 host example.com           # DNS (eth0 is configured by dhcpc at boot)
 nc -l 7000 & echo hi | nc localhost 7000   # TCP; also telnet, netstat, ss
 httpd -p 8080; curl localhost:8080/        # web server and client (also wget)
-wget http://example.com/   # on QEMU: real internet (plain HTTP)
+wget http://example.com/   # real internet (plain HTTP; HTTPS in the browser version)
 cd /tmp; echo 'fn main() { println!("{}", 6 * 7); }' > a.rs; rxc a.rs && ./a
 poweroff
 ```
