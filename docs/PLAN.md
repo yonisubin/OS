@@ -277,6 +277,18 @@ Suggested order of work: M0 → M10 in sequence (the OS), then M11 → M12 (the 
 | M12 | Partly done |
 | S1–S4 | Not started |
 
+Phase 2 (a complete basic system, then networking):
+
+| Milestone | Status |
+|---|---|
+| U1 kernel groundwork (poll, kernel log, accounting, new system calls) | Done |
+| U2 interactive shell (line editing, history, functions, case, here-documents) | Done |
+| U3 everyday tools (about 110 programs, editors, pager, manuals, browser screen terminal) | Done |
+| U4 users and login | Done |
+| N1 sockets and Unix-domain sockets | Done |
+| N2–N6 networking (virtio-net, IPv4/UDP/TCP, DHCP/DNS, tools, emulator gateway) | Planned |
+| N7 TLS in the guest | Stretch |
+
 Where the work differs from the plan:
 - **SBI.** `rux-emu` implements the SBI itself instead of running OpenSBI.
 - **rxc architecture.** `rxc` is one crate that generates code from a typed AST. It does not use the planned SSA IR with optimizer passes.

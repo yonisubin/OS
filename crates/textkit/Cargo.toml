@@ -1,0 +1,6 @@
+[package]
+name = "textkit"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Regular expressions, hashes and deflate for Rux32 user programs (no_std)"

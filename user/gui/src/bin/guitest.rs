@@ -5,7 +5,8 @@
 #![no_main]
 
 use abi::mman::*;
-use ulib::net::{SharedMem, UnixListener, UnixStream};
+use gui::conn::{UnixListener, UnixStream};
+use ulib::shm::SharedMem;
 use ulib::prelude::*;
 
 type R = Result<(), String>;

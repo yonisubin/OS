@@ -16,6 +16,7 @@ pub mod input;
 pub mod io;
 pub mod net;
 pub mod process;
+pub mod shm;
 pub mod signal;
 pub mod sys;
 pub mod term;

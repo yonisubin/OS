@@ -3,6 +3,7 @@
 mod fs;
 mod misc;
 mod net;
+mod shm;
 mod proc;
 
 use crate::arch::riscv32::trap::TrapFrame;
@@ -125,6 +126,7 @@ fn call(n: usize, a: [usize; 6], tf: &mut TrapFrame) -> KResult<Ret> {
 
         nr::NANOSLEEP => v(misc::nanosleep(a[0], a[1])),
         nr::CLOCK_GETTIME => v(misc::clock_gettime(a[0] as u32, a[1])),
+        nr::CLOCK_SETTIME => v(misc::clock_settime(a[0] as u32, a[1])),
         nr::GETTIMEOFDAY => v(misc::gettimeofday(a[0])),
         nr::TIMES => v(misc::times(a[0])),
         nr::UNAME => v(misc::uname(a[0])),
@@ -139,17 +141,50 @@ fn call(n: usize, a: [usize; 6], tf: &mut TrapFrame) -> KResult<Ret> {
         nr::GETPRIORITY => v(misc::getpriority(a[0] as u32, a[1] as u32)),
         nr::SETPRIORITY => v(misc::setpriority(a[0] as u32, a[1] as u32, a[2] as i32)),
         nr::SYSLOG => v(misc::syslog(a[0] as u32, a[1], a[2])),
-        nr::SOCKET => v(net::socket_call(a[0] as u32, a[1] as u32, a[2] as u32)),
+
+        nr::SOCKET => v(net::socket(a[0] as u32, a[1] as u32, a[2] as u32)),
         nr::SOCKETPAIR => v(net::socketpair(a[0] as u32, a[1] as u32, a[2] as u32, a[3])),
         nr::BIND => v(net::bind(a[0] as i32, a[1], a[2])),
-        nr::LISTEN => v(net::listen(a[0] as i32, a[1] as u32)),
-        nr::CONNECT => v(net::connect(a[0] as i32, a[1], a[2])),
+        nr::LISTEN => v(net::listen(a[0] as i32, a[1] as i32)),
         nr::ACCEPT => v(net::accept4(a[0] as i32, a[1], a[2], 0)),
         nr::ACCEPT4 => v(net::accept4(a[0] as i32, a[1], a[2], a[3] as u32)),
+        nr::CONNECT => v(net::connect(a[0] as i32, a[1], a[2])),
+        nr::GETSOCKNAME => v(net::getsockname(a[0] as i32, a[1], a[2])),
+        nr::GETPEERNAME => v(net::getpeername(a[0] as i32, a[1], a[2])),
+        nr::SENDTO => v(net::sendto(
+            a[0] as i32,
+            a[1],
+            a[2],
+            a[3] as u32,
+            a[4],
+            a[5],
+        )),
+        nr::RECVFROM => v(net::recvfrom(
+            a[0] as i32,
+            a[1],
+            a[2],
+            a[3] as u32,
+            a[4],
+            a[5],
+        )),
+        nr::SETSOCKOPT => v(net::setsockopt(
+            a[0] as i32,
+            a[1] as u32,
+            a[2] as u32,
+            a[3],
+            a[4],
+        )),
+        nr::GETSOCKOPT => v(net::getsockopt(
+            a[0] as i32,
+            a[1] as u32,
+            a[2] as u32,
+            a[3],
+            a[4],
+        )),
         nr::SHUTDOWN => v(net::shutdown(a[0] as i32, a[1] as u32)),
         nr::SENDMSG => v(net::sendmsg(a[0] as i32, a[1], a[2] as u32)),
         nr::RECVMSG => v(net::recvmsg(a[0] as i32, a[1], a[2] as u32)),
-        nr::MEMFD_CREATE => v(net::memfd_create(a[0], a[1] as u32)),
+        nr::MEMFD_CREATE => v(shm::memfd_create(a[0], a[1] as u32)),
         _ => Err(Errno::ENOSYS),
     }
 }

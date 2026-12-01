@@ -1,5 +1,5 @@
 # Processes, /proc, signals and job control.
-> ps
+> ps -e
 < sh
 < init
 > cat /proc/meminfo

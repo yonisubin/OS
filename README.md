@@ -23,7 +23,7 @@ root@rux32:~$ ps
   - A VFS with ext2 on a virtio disk, tmpfs, /proc and /dev, plus pipes and a terminal line discipline.
   - About 65 Linux-numbered system calls.
 - **Userland:**
-  - `init`, a POSIX-style shell, and about 55 utilities. The shell has pipes, redirections, here-documents, `if`/`case`/loops, functions, aliases, traps, `$(...)`, globbing and job control. Its line editor has history, Ctrl-R search and Tab completion.
+  - `init`, a POSIX-style shell, and about 110 programs: coreutils, `grep`/`sed`/`awk`, `tar`/`gzip`, `less`, `man`, the editors `vi` and `edit` (nano-style), `top`, `bc` and more. The shell has pipes, redirections, here-documents, `if`/`case`/loops, functions, aliases, traps, `$(...)`, globbing and job control. Its line editor has history, Ctrl-R search and Tab completion.
   - All of it is built on the `ulib` runtime, with no libc.
 - **Toolchains:**
   - The OS is built with stable `rustc`/LLVM (`riscv32imac-unknown-none-elf`).
@@ -82,6 +82,7 @@ cargo xtask run --ram    # no disk: root file system in RAM
 cargo xtask test         # all tests (host, in-kernel, boot self-tests, shell scenarios)
 cargo xtask image        # (re)create target/rux32/disk.img
 cargo xtask rxc-test     # rxc golden tests (rxc output must match rustc's)
+cargo xtask utils-test   # golden tests of user programs (user-mode emulator)
 cargo run -p rxc-cli -- prog.rs -o prog && target/debug/rux-emu --user prog
 ```
 
@@ -93,14 +94,30 @@ If QEMU cannot find the RISC-V BIOS, point Rux32 at a 32-bit OpenSBI build with 
 
 ## Trying things in the shell
 
+Accounts:
+
+| Name | Password | Notes |
+|---|---|---|
+| `root` | `rux32` | Administrator |
+| `user` | `user` | Member of `wheel`, so it may use `sudo` |
+
+How you start depends on where Rux32 runs:
+- `cargo xtask run` and the test suite log in as `root` automatically.
+- The browser version logs in as `user`.
+- The installed `rux32` launcher shows a login prompt.
+
 ```sh
 help                       # shell syntax
 ls -l /bin; cat /etc/motd
 for i in 1 2 3; do echo $((i * i)); done
 sleep 30                   # then Ctrl-Z, `jobs`, `fg`, Ctrl-C
 su user -c 'touch /etc/x'  # permission denied
+sudo id; passwd; useradd -m bob; who
 df; free; uptime; ps; mount
 selftest                   # run the in-guest test suite
+man ls                     # manual pages (apropos WORD searches them)
+vi notes.txt               # or: edit notes.txt (nano-style, good on phones)
+top                        # live process view (q quits)
 cd /tmp; echo 'fn main() { println!("{}", 6 * 7); }' > a.rs; rxc a.rs && ./a
 poweroff
 ```

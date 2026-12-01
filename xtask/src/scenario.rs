@@ -139,7 +139,7 @@ pub fn run_all_with(kernel: &Path, disk: Option<&Path>, dir: &Path) {
     let mut child = qemu(&Machine {
         kernel,
         disk,
-        append: "",
+        append: "init.autologin=root",
     })
     .stdin(Stdio::piped())
     .stdout(Stdio::piped())
@@ -179,7 +179,10 @@ pub fn run_all_with(kernel: &Path, disk: Option<&Path>, dir: &Path) {
             if line.is_empty() || line.starts_with('#') {
                 continue;
             }
-            if let Some(keys) = line.strip_prefix(">> ") {
+            if let Some(keys) = line.strip_prefix(">>> ") {
+                // Raw keys sent immediately (to a running program).
+                con.send(&unescape_keys(keys));
+            } else if let Some(keys) = line.strip_prefix(">> ") {
                 // Raw key presses (with \\e \\r \\t \\xNN escapes), for
                 // testing the line editor. The echo is not skipped.
                 con.wait_prompt(&ctx);

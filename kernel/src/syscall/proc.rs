@@ -40,22 +40,29 @@ fn is_root() -> bool {
 pub fn setuid(uid: u32) -> KResult<usize> {
     let t = sched::current();
     let mut i = t.inner.lock();
-    if i.euid != 0 && uid != i.uid {
+    if i.euid == 0 {
+        i.uid = uid;
+        i.euid = uid;
+    } else if uid == i.uid {
+        // Unprivileged: may only return to the real user id.
+        i.euid = uid;
+    } else {
         return Err(Errno::EPERM);
     }
-    i.uid = uid;
-    i.euid = uid;
     Ok(0)
 }
 
 pub fn setgid(gid: u32) -> KResult<usize> {
     let t = sched::current();
     let mut i = t.inner.lock();
-    if i.euid != 0 && gid != i.gid {
+    if i.euid == 0 {
+        i.gid = gid;
+        i.egid = gid;
+    } else if gid == i.gid {
+        i.egid = gid;
+    } else {
         return Err(Errno::EPERM);
     }
-    i.gid = gid;
-    i.egid = gid;
     Ok(0)
 }
 

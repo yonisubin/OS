@@ -31,12 +31,12 @@ async function run(name, contextOptions, { selftest }) {
   console.log(`[${name}] command output ok`);
 
   // Persistence: write a file, reload the page, read it back.
-  await typeLine(page, `echo saved-${name} > /root/web.txt; sync; echo written`);
+  await typeLine(page, `echo saved-${name} > ~/web.txt; sync; echo written`);
   await waitText(page, "\nwritten", 60000);
   await page.waitForTimeout(2500); // let the worker store the blocks
   await page.reload();
   await waitText(page, "$ ", 180000);
-  await typeLine(page, "cat /root/web.txt");
+  await typeLine(page, "cat ~/web.txt");
   await waitText(page, `saved-${name}`, 60000);
   console.log(`[${name}] disk changes survived a reload`);
 

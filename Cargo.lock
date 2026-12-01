@@ -12,6 +12,7 @@ version = "0.1.0"
 dependencies = [
  "abi",
  "rxc",
+ "textkit",
  "ulib",
 ]
 
@@ -96,6 +97,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "textkit"
+version = "0.1.0"
+
+[[package]]
 name = "ulib"
 version = "0.1.0"
 dependencies = [
@@ -113,4 +118,5 @@ dependencies = [
  "mkfs-rux",
  "rux-emu-core",
  "rxc",
+ "textkit",
 ]

@@ -30,6 +30,19 @@ pub fn clock_gettime(clock: u32, tp: usize) -> KResult<usize> {
     Ok(0)
 }
 
+pub fn clock_settime(clock: u32, tp: usize) -> KResult<usize> {
+    if clock != abi::clock::REALTIME {
+        return Err(Errno::EINVAL);
+    }
+    super::proc::root_required()?;
+    let ts: abi::Timespec = read_user(tp)?;
+    if ts.sec < 0 || !(0..1_000_000_000).contains(&ts.nsec) {
+        return Err(Errno::EINVAL);
+    }
+    crate::time::set_realtime_ns(ts.sec as u64 * 1_000_000_000 + ts.nsec as u64);
+    Ok(0)
+}
+
 pub fn gettimeofday(tv: usize) -> KResult<usize> {
     if tv != 0 {
         let ns = crate::time::realtime_ns();

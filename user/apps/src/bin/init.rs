@@ -42,9 +42,9 @@ fn run_tests() -> bool {
     ok
 }
 
-/// Starts a login shell in its own session with the console as its
-/// controlling terminal.
-fn spawn_shell() -> Option<u32> {
+/// Starts `login` (or a pre-authenticated login for `autologin`) in its
+/// own session with the console as its controlling terminal.
+fn spawn_shell(autologin: Option<&str>) -> Option<u32> {
     match process::fork() {
         Ok(0) => {
             let _ = sys::setsid();
@@ -57,6 +57,12 @@ fn spawn_shell() -> Option<u32> {
                     let _ = sys::close(fd);
                 }
             }
+            let _ = fs::chdir("/");
+            let e = match autologin {
+                Some(u) => process::exec("/bin/login", &["login", "-f", u]),
+                None => process::exec("/bin/login", &["login"]),
+            };
+            eprintln!("init: cannot run /bin/login ({e}); starting a root shell");
             let _ = fs::chdir("/root");
             let e = process::exec("/bin/sh", &["-sh"]);
             eprintln!("init: cannot run /bin/sh: {e}");
@@ -73,6 +79,9 @@ fn spawn_shell() -> Option<u32> {
 #[no_mangle]
 pub fn main() -> i32 {
     let test_mode = env::args().iter().any(|a| a == "test=1" || a == "test");
+    let autologin: Option<String> = env::args()
+        .iter()
+        .find_map(|a| a.strip_prefix("autologin=").map(String::from));
     println!("init: hello from user space (pid {})", sys::getpid());
     if test_mode {
         if run_tests() {
@@ -86,13 +95,15 @@ pub fn main() -> i32 {
     if let Ok(motd) = fs::read_to_string("/etc/motd") {
         print!("{motd}");
     }
-    let mut shell = spawn_shell();
+    let mut shell = spawn_shell(autologin.as_deref());
     loop {
         match sys::wait4(-1, 0) {
             Ok((pid, _)) => {
                 if Some(pid) == shell {
-                    println!("init: shell exited; starting a new one");
-                    shell = spawn_shell();
+                    if autologin.is_some() {
+                        println!("init: shell exited; starting a new one");
+                    }
+                    shell = spawn_shell(autologin.as_deref());
                 }
             }
             Err(_) => {

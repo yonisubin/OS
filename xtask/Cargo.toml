@@ -9,3 +9,4 @@ publish = false
 mkfs-rux = { path = "../tools/mkfs-rux" }
 rxc = { path = "../crates/rxc" }
 rux-emu-core = { path = "../emu/core" }
+textkit = { path = "../crates/textkit" }

@@ -3,7 +3,7 @@
 < uid=1000(user)
 < Permission denied
 > su user -c 'echo hi > /tmp/userfile; ls -l /tmp/userfile'
-< 1000 1000
+< user user
 > df
 < /dev/vda
 < Mounted on
@@ -14,4 +14,4 @@
 > date +%s
 < 1
 > selftest
-< selftest: all 14 tests passed
+< selftest: all 15 tests passed

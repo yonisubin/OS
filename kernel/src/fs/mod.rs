@@ -11,7 +11,6 @@ pub mod memfd;
 pub mod pipe;
 pub mod poll;
 pub mod procfs;
-pub mod socket;
 pub mod tmpfs;
 
 pub use file::{FdTable, File};
@@ -93,6 +92,9 @@ pub fn init_ramfs_root() {
         }
         if e.mode as u32 & S_IFMT == S_IFDIR {
             dir.mkdir_p(name).expect("initrd directory");
+        } else if e.mode as u32 & S_IFMT == abi::mode::S_IFLNK {
+            let target = core::str::from_utf8(e.data).unwrap_or("");
+            let _ = dir.symlink(name, target, 0, 0);
         } else {
             dir.add_file(name, e.mode as u32, e.data)
                 .expect("initrd file");
@@ -230,7 +232,9 @@ fn read_inode(inode: &Arc<dyn Inode>) -> KResult<Vec<u8>> {
 
 /// Reads an executable for `execve` (must be a regular file with execute
 /// permission).
-pub fn read_exec(path: &str) -> KResult<Vec<u8>> {
+/// Reads an executable and returns its contents and status (the mode's
+/// set-user-ID/set-group-ID bits matter to `exec`).
+pub fn read_exec_stat(path: &str) -> KResult<(Vec<u8>, abi::Stat)> {
     let inode = vfs::lookup(path)?;
     let st = inode.stat();
     if st.mode & S_IFMT == S_IFDIR {
@@ -240,7 +244,7 @@ pub fn read_exec(path: &str) -> KResult<Vec<u8>> {
         return Err(Errno::EACCES);
     }
     check_access(&st, MAY_EXEC)?;
-    read_inode(&inode)
+    Ok((read_inode(&inode)?, st))
 }
 
 /// Mounts a file system of type `fstype` at `target`.

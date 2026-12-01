@@ -3,6 +3,7 @@
 mod bundle;
 mod rxc_test;
 mod scenario;
+mod utils_test;
 mod web;
 
 use std::env;
@@ -38,6 +39,7 @@ Commands:
   web [serve] [test]  Build the browser version into target/web; `serve`
               hosts it on http://127.0.0.1:8032, `test` runs the headless
               browser test (desktop and phone)
+  utils-test  Golden tests of user programs on the user-mode emulator
   bundle      Build the release bundle for this platform
               (target/bundle/rux32-<platform>.tar.gz or .zip)
   rxc-test    Golden tests of the rxc compiler (vs rustc)  (RXC_TEST=name)
@@ -109,6 +111,10 @@ fn main() {
         "addr2line" => addr2line(&opts, &free),
         "web" => web::web(&opts, &free),
         "rxc-test" => rxc_test::run(),
+        "utils-test" => {
+            build_rootfs();
+            utils_test::run()
+        }
         "bundle" => {
             bundle::bundle(&opts);
         }
@@ -129,7 +135,7 @@ pub fn root() -> PathBuf {
         .to_path_buf()
 }
 
-fn out_dir() -> PathBuf {
+pub fn out_dir() -> PathBuf {
     let d = root().join("target").join("rux32");
     std::fs::create_dir_all(&d).unwrap();
     d
@@ -171,6 +177,33 @@ fn user_programs() -> Vec<String> {
 
 /// Builds the user programs (always optimized) and returns
 /// (path in the file system, mode, contents) for each file of the root
+/// Programs installed set-user-ID root.
+const SETUID_PROGRAMS: &[&str] = &["su", "sudo", "passwd"];
+
+/// Default accounts: (name, password). Hashes are generated at build time.
+const DEFAULT_PASSWORDS: &[(&str, &str)] = &[("root", "rux32"), ("user", "user")];
+
+/// Extra names for programs (symbolic links in /bin).
+const ALIASES: &[(&str, &str)] = &[
+    ("[", "test"),
+    ("egrep", "grep"),
+    ("fgrep", "grep"),
+    ("unexpand", "expand"),
+    ("gunzip", "gzip"),
+    ("zcat", "gzip"),
+    ("md5sum", "hashsum"),
+    ("sha1sum", "hashsum"),
+    ("sha256sum", "hashsum"),
+    ("more", "less"),
+    ("pkill", "pgrep"),
+    ("pidof", "pgrep"),
+    ("view", "vi"),
+    ("nano", "edit"),
+    ("dir", "ls"),
+    ("realpath", "readlink"),
+    ("apropos", "man"),
+];
+
 /// file system: programs plus everything under `user/rootfs`.
 fn build_rootfs() -> Vec<(String, u16, Vec<u8>)> {
     check(
@@ -198,16 +231,89 @@ fn build_rootfs() -> Vec<(String, u16, Vec<u8>)> {
         );
         let data = std::fs::read(&dst).unwrap();
         let dir = if name == "init" { "sbin" } else { "bin" };
-        if name == "test" {
-            files.push((String::from("bin/["), 0o100755u16, data.clone()));
+        // Programs that switch users run set-user-ID root.
+        let mode = if SETUID_PROGRAMS.contains(&name.as_str()) {
+            0o104755u16
+        } else {
+            0o100755u16
+        };
+        files.push((format!("{dir}/{name}"), mode, data));
+    }
+    // Manual pages generated from each program's documentation comment.
+    let src_dir = root().join("user/apps/src/bin");
+    for name in user_programs() {
+        if let Ok(src) = std::fs::read_to_string(src_dir.join(format!("{name}.rs"))) {
+            let sec = if name == "init" { "8" } else { "1" };
+            if let Some(page) = man_page(&name, sec, &src) {
+                files.push((
+                    format!("usr/share/man/man{sec}/{name}.{sec}"),
+                    0o100644u16,
+                    page.into_bytes(),
+                ));
+            }
         }
-        files.push((format!("{dir}/{name}"), 0o100755u16, data));
+    }
+    // Programs that are installed under several names.
+    for (alias, target) in ALIASES {
+        files.push((
+            format!("bin/{alias}"),
+            0o120777u16,
+            target.as_bytes().to_vec(),
+        ));
     }
     let extra = root().join("user/rootfs");
     if extra.exists() {
         collect_tree(&extra, &extra, &mut files);
     }
+    // /etc/shadow with SHA-256 crypt hashes (fixed salts keep the image
+    // reproducible). Readable by root only.
+    let mut shadow = String::new();
+    for (i, (name, pw)) in DEFAULT_PASSWORDS.iter().enumerate() {
+        let salt = format!("rux32default{i}");
+        let hash = textkit::crypt::sha256_crypt(pw, &salt, 1000);
+        shadow.push_str(&format!("{name}:{hash}:19000:0:99999:7:::\n"));
+    }
+    files.push((String::from("etc/shadow"), 0o100600, shadow.into_bytes()));
     files
+}
+
+/// Builds a roff manual page from a program's leading `//!` comment:
+/// the first line is the NAME line, the rest the description.
+fn man_page(name: &str, sec: &str, src: &str) -> Option<String> {
+    let doc: Vec<&str> = src
+        .lines()
+        .take_while(|l| l.starts_with("//!"))
+        .map(|l| l.trim_start_matches("//!").trim())
+        .collect();
+    if doc.is_empty() {
+        return None;
+    }
+    let esc = |s: &str| s.replace('\\', "\\e").replace('-', "\\-");
+    let first = doc[0];
+    let summary = first.split_once(": ").map_or(first, |(_, d)| d);
+    let mut page = format!(
+        ".TH {} {sec} \"Rux32\" \"Rux32 manual\"\n",
+        name.to_uppercase()
+    );
+    page.push_str(&format!(".SH NAME\n{} \\- {}\n", esc(name), esc(summary)));
+    page.push_str(&format!(".SH DESCRIPTION\n{}\n", esc(summary)));
+    let mut rest: Vec<&str> = doc[1..].to_vec();
+    while rest.first().is_some_and(|l| l.is_empty()) {
+        rest.remove(0);
+    }
+    if !rest.is_empty() {
+        page.push_str(".PP\n");
+        for l in rest {
+            if l.is_empty() {
+                page.push_str(".PP\n");
+            } else {
+                page.push_str(&esc(l));
+                page.push('\n');
+            }
+        }
+    }
+    page.push_str(".SH SEE ALSO\n.BR intro (1)\n");
+    Some(page)
 }
 
 fn collect_tree(base: &Path, dir: &Path, out: &mut Vec<(String, u16, Vec<u8>)>) {
@@ -452,7 +558,7 @@ fn run(opts: &Opts) {
     let mut c = qemu(&Machine {
         kernel: &kernel,
         disk: (!opts.ram).then_some(img.as_path()),
-        append: "",
+        append: "init.autologin=root",
     });
     if opts.gdb {
         c.args(["-s", "-S"]);
@@ -489,6 +595,8 @@ fn test(opts: &Opts) {
 
     println!("==> rxc golden tests (rxc vs rustc)");
     rxc_test::run();
+    println!("==> utility golden tests (rux-emu user mode)");
+    utils_test::run();
 
     println!("==> in-kernel tests (ktest)");
     let kernel = build_kernel_with(opts, &["ktest"], "kernel-ktest", None);

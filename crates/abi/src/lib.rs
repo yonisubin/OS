@@ -44,6 +44,7 @@ pub mod nr {
     pub const EXIT: usize = 93;
     pub const EXIT_GROUP: usize = 94;
     pub const NANOSLEEP: usize = 101;
+    pub const CLOCK_SETTIME: usize = 112;
     pub const CLOCK_GETTIME: usize = 113;
     pub const SYSLOG: usize = 116;
     pub const SCHED_YIELD: usize = 124;
@@ -75,26 +76,32 @@ pub mod nr {
     pub const GETGID: usize = 176;
     pub const GETEGID: usize = 177;
     pub const SYSINFO: usize = 179;
-    pub const BRK: usize = 214;
-    pub const MUNMAP: usize = 215;
-    pub const CLONE: usize = 220;
-    pub const EXECVE: usize = 221;
-    pub const MMAP: usize = 222;
-    pub const MPROTECT: usize = 226;
-    pub const WAIT4: usize = 260;
-    pub const PRLIMIT64: usize = 261;
-    pub const RENAMEAT2: usize = 276;
-    pub const GETRANDOM: usize = 278;
     pub const SOCKET: usize = 198;
     pub const SOCKETPAIR: usize = 199;
     pub const BIND: usize = 200;
     pub const LISTEN: usize = 201;
     pub const ACCEPT: usize = 202;
     pub const CONNECT: usize = 203;
+    pub const GETSOCKNAME: usize = 204;
+    pub const GETPEERNAME: usize = 205;
+    pub const SENDTO: usize = 206;
+    pub const RECVFROM: usize = 207;
+    pub const SETSOCKOPT: usize = 208;
+    pub const GETSOCKOPT: usize = 209;
     pub const SHUTDOWN: usize = 210;
     pub const SENDMSG: usize = 211;
     pub const RECVMSG: usize = 212;
+    pub const BRK: usize = 214;
+    pub const MUNMAP: usize = 215;
+    pub const CLONE: usize = 220;
+    pub const EXECVE: usize = 221;
+    pub const MMAP: usize = 222;
+    pub const MPROTECT: usize = 226;
     pub const ACCEPT4: usize = 242;
+    pub const WAIT4: usize = 260;
+    pub const PRLIMIT64: usize = 261;
+    pub const RENAMEAT2: usize = 276;
+    pub const GETRANDOM: usize = 278;
     pub const MEMFD_CREATE: usize = 279;
 }
 
@@ -136,14 +143,27 @@ pub mod errno {
     pub const ENOTEMPTY: i32 = 39;
     pub const ELOOP: i32 = 40;
     pub const ENOTSOCK: i32 = 88;
+    pub const EDESTADDRREQ: i32 = 89;
+    pub const EMSGSIZE: i32 = 90;
+    pub const EPROTOTYPE: i32 = 91;
+    pub const ENOPROTOOPT: i32 = 92;
     pub const EPROTONOSUPPORT: i32 = 93;
     pub const EOPNOTSUPP: i32 = 95;
     pub const EAFNOSUPPORT: i32 = 97;
     pub const EADDRINUSE: i32 = 98;
+    pub const EADDRNOTAVAIL: i32 = 99;
+    pub const ENETDOWN: i32 = 100;
+    pub const ENETUNREACH: i32 = 101;
+    pub const ECONNABORTED: i32 = 103;
     pub const ECONNRESET: i32 = 104;
+    pub const ENOBUFS: i32 = 105;
     pub const EISCONN: i32 = 106;
     pub const ENOTCONN: i32 = 107;
+    pub const ETIMEDOUT: i32 = 110;
     pub const ECONNREFUSED: i32 = 111;
+    pub const EHOSTUNREACH: i32 = 113;
+    pub const EALREADY: i32 = 114;
+    pub const EINPROGRESS: i32 = 115;
 
     /// Short description, as printed by `strerror`.
     pub fn describe(e: i32) -> &'static str {
@@ -184,14 +204,27 @@ pub mod errno {
             ENOTEMPTY => "Directory not empty",
             ELOOP => "Too many levels of symbolic links",
             ENOTSOCK => "Socket operation on non-socket",
+            EDESTADDRREQ => "Destination address required",
+            EMSGSIZE => "Message too long",
+            EPROTOTYPE => "Protocol wrong type for socket",
+            ENOPROTOOPT => "Protocol not available",
             EPROTONOSUPPORT => "Protocol not supported",
             EOPNOTSUPP => "Operation not supported",
-            EAFNOSUPPORT => "Address family not supported",
+            EAFNOSUPPORT => "Address family not supported by protocol",
             EADDRINUSE => "Address already in use",
+            EADDRNOTAVAIL => "Cannot assign requested address",
+            ENETDOWN => "Network is down",
+            ENETUNREACH => "Network is unreachable",
+            ECONNABORTED => "Software caused connection abort",
             ECONNRESET => "Connection reset by peer",
+            ENOBUFS => "No buffer space available",
             EISCONN => "Transport endpoint is already connected",
             ENOTCONN => "Transport endpoint is not connected",
+            ETIMEDOUT => "Connection timed out",
             ECONNREFUSED => "Connection refused",
+            EHOSTUNREACH => "No route to host",
+            EALREADY => "Operation already in progress",
+            EINPROGRESS => "Operation now in progress",
             _ => "Unknown error",
         }
     }
@@ -698,6 +731,100 @@ pub mod prio {
     pub const USER: u32 = 2;
 }
 
+/// Sockets: address families, types, options and address structures.
+pub mod net {
+    pub const AF_UNSPEC: u16 = 0;
+    pub const AF_UNIX: u16 = 1;
+    pub const AF_INET: u16 = 2;
+
+    pub const SOCK_STREAM: u32 = 1;
+    pub const SOCK_DGRAM: u32 = 2;
+    pub const SOCK_RAW: u32 = 3;
+    pub const SOCK_TYPE_MASK: u32 = 0xf;
+    pub const SOCK_NONBLOCK: u32 = 0o4000;
+    pub const SOCK_CLOEXEC: u32 = 0o2000000;
+
+    pub const IPPROTO_IP: u32 = 0;
+    pub const IPPROTO_ICMP: u32 = 1;
+    pub const IPPROTO_TCP: u32 = 6;
+    pub const IPPROTO_UDP: u32 = 17;
+
+    pub const SOL_SOCKET: u32 = 1;
+    pub const SO_REUSEADDR: u32 = 2;
+    pub const SO_TYPE: u32 = 3;
+    pub const SO_ERROR: u32 = 4;
+    pub const SO_BROADCAST: u32 = 6;
+    pub const SO_SNDBUF: u32 = 7;
+    pub const SO_RCVBUF: u32 = 8;
+    pub const SO_KEEPALIVE: u32 = 9;
+    pub const SO_LINGER: u32 = 13;
+    pub const SO_RCVTIMEO: u32 = 20;
+    pub const SO_SNDTIMEO: u32 = 21;
+    pub const SO_ACCEPTCONN: u32 = 30;
+    pub const TCP_NODELAY: u32 = 1;
+
+    pub const MSG_OOB: u32 = 1;
+    pub const MSG_PEEK: u32 = 2;
+    pub const MSG_TRUNC: u32 = 0x20;
+    pub const MSG_DONTWAIT: u32 = 0x40;
+    pub const MSG_WAITALL: u32 = 0x100;
+    pub const MSG_NOSIGNAL: u32 = 0x4000;
+
+    pub const SHUT_RD: u32 = 0;
+    pub const SHUT_WR: u32 = 1;
+    pub const SHUT_RDWR: u32 = 2;
+
+    pub const SCM_RIGHTS: u32 = 1;
+
+    /// `struct sockaddr_un`.
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    pub struct SockAddrUn {
+        pub family: u16,
+        pub path: [u8; 108],
+    }
+
+    /// `struct sockaddr_in` (port and address in network byte order).
+    #[repr(C)]
+    #[derive(Clone, Copy, Default, Debug)]
+    pub struct SockAddrIn {
+        pub family: u16,
+        pub port: u16,
+        pub addr: [u8; 4],
+        pub zero: [u8; 8],
+    }
+
+    /// `struct msghdr` (32-bit layout).
+    #[repr(C)]
+    #[derive(Clone, Copy, Default, Debug)]
+    pub struct MsgHdr {
+        pub name: usize,
+        pub namelen: u32,
+        pub iov: usize,
+        pub iovlen: usize,
+        pub control: usize,
+        pub controllen: usize,
+        pub flags: u32,
+    }
+
+    /// `struct cmsghdr` header (followed by data, 4-byte aligned).
+    #[repr(C)]
+    #[derive(Clone, Copy, Default, Debug)]
+    pub struct CmsgHdr {
+        pub len: usize,
+        pub level: u32,
+        pub kind: u32,
+    }
+
+    /// `struct linger`.
+    #[repr(C)]
+    #[derive(Clone, Copy, Default, Debug)]
+    pub struct Linger {
+        pub onoff: i32,
+        pub linger: i32,
+    }
+}
+
 /// Framebuffer device (`/dev/fb0`). Pixels are 32-bit `0x00RRGGBB`, rows
 /// `stride` bytes apart; `mmap(MAP_SHARED)` maps them. Changes become
 /// visible after `FBIO_FLUSH`. See docs/GUI.md.
@@ -847,59 +974,6 @@ pub mod input {
         pub const INSERT: u16 = 110;
         pub const DELETE: u16 = 111;
         pub const LEFTMETA: u16 = 125;
-    }
-}
-
-/// Unix domain sockets (`AF_UNIX`, stream only) and fd passing.
-pub mod socket {
-    pub const AF_UNIX: u32 = 1;
-    pub const SOCK_STREAM: u32 = 1;
-    pub const SOCK_NONBLOCK: u32 = crate::fcntl::O_NONBLOCK;
-    pub const SOCK_CLOEXEC: u32 = crate::fcntl::O_CLOEXEC;
-    pub const SOL_SOCKET: i32 = 1;
-    pub const SCM_RIGHTS: i32 = 1;
-    pub const SHUT_RD: u32 = 0;
-    pub const SHUT_WR: u32 = 1;
-    pub const SHUT_RDWR: u32 = 2;
-    /// `recvmsg` flag: close-on-exec for received descriptors.
-    pub const MSG_CMSG_CLOEXEC: u32 = 0x4000_0000;
-    pub const MSG_DONTWAIT: u32 = 0x40;
-    /// Maximum descriptors in one `SCM_RIGHTS` message.
-    pub const MAX_FDS: usize = 16;
-
-    #[repr(C)]
-    #[derive(Clone, Copy)]
-    pub struct SockAddrUn {
-        pub family: u16,
-        pub path: [u8; 108],
-    }
-
-    #[repr(C)]
-    #[derive(Clone, Copy, Debug, Default)]
-    pub struct IoVec {
-        pub base: usize,
-        pub len: usize,
-    }
-
-    #[repr(C)]
-    #[derive(Clone, Copy, Debug, Default)]
-    pub struct MsgHdr {
-        pub name: usize,
-        pub namelen: u32,
-        pub iov: usize,
-        pub iovlen: usize,
-        pub control: usize,
-        pub controllen: usize,
-        pub flags: i32,
-    }
-
-    /// Header of a control message; data follows (aligned to 4 bytes).
-    #[repr(C)]
-    #[derive(Clone, Copy, Debug, Default)]
-    pub struct CmsgHdr {
-        pub len: usize,
-        pub level: i32,
-        pub kind: i32,
     }
 }
 

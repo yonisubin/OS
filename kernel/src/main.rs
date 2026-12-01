@@ -17,6 +17,7 @@ mod initrd;
 #[cfg(feature = "ktest")]
 mod ktest;
 mod mm;
+mod net;
 mod panic;
 mod proc;
 mod sbi;

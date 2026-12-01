@@ -209,7 +209,7 @@ function loop() {
     else post({ type: "poweroff" });
   } else if (st === 3) {
     persist();
-    reboot("quiet");
+    reboot(QUIET());
   }
 }
 
@@ -224,8 +224,12 @@ function finishSelftest() {
   const passed = selftest.text.includes("[init] all tests passed");
   selftest = null;
   post({ type: "selftest", passed });
-  reboot("quiet");
+  reboot(QUIET());
 }
+
+// Standard boot arguments: quiet, plus the terminal size from the page.
+let ttyArgs = "";
+const QUIET = () => ("quiet init.autologin=user " + ttyArgs).trim();
 
 self.onmessage = async (e) => {
   const m = e.data;
@@ -247,7 +251,8 @@ self.onmessage = async (e) => {
       break;
     case "start":
       if (m.display) display = m.display;
-      try { await boot("quiet"); } catch (err) { status("Failed to start: " + err.message, "bad"); }
+      ttyArgs = m.ttyArgs || "";
+      try { await boot(QUIET()); } catch (err) { status("Failed to start: " + err.message, "bad"); }
       break;
     case "input":
       if (!wasm) return;
@@ -255,16 +260,16 @@ self.onmessage = async (e) => {
       kick();
       break;
     case "reboot":
-      if (wasm) { await persist(); reboot("quiet"); }
+      if (wasm) { await persist(); reboot(QUIET()); }
       break;
     case "selftest":
-      if (wasm) { await persist(); selftest = { text: "" }; reboot("init.test=1 quiet"); }
+      if (wasm) { await persist(); selftest = { text: "" }; reboot("init.test=1 " + QUIET()); }
       break;
     case "reset-disk":
       stop();
       try { await tx("blocks", "readwrite", (s) => s.clear()); } catch { /* ignore */ }
       pendingBlocks.clear();
-      await boot("quiet");
+      await boot(QUIET());
       break;
   }
 };

@@ -1,0 +1,47 @@
+# Users, passwords, su/sudo and login.
+> useradd -m -G wheel alice && grep -c alice /etc/passwd
+< 1
+>> passwd alice\rsecret1\rsecret1\r
+< password updated successfully
+> ls -ld /home/alice
+< alice
+> id alice
+< uid=1001(alice)
+< wheel
+> su user -c 'cat /etc/shadow'
+< Permission denied
+> su user -c 'passwd -S'
+< user P
+# su from an unprivileged user needs the target's password.
+>> su user -c 'su alice -c whoami'\r
+~ 1
+>>> secret1\r
+< alice
+>> su user -c 'su root -c id'\r
+~ 1
+>>> wrong\r
+< Authentication failure
+# sudo for members of wheel (asks for their own password).
+>> su alice -c 'sudo id -u'\r
+~ 1
+>>> secret1\r
+< 0
+> useradd bob; su bob -c 'sudo true'; echo status=$?
+< not in the sudoers file
+< status=1
+# login.
+>> login\r
+~ 1
+>>> user\r
+~ 1
+>>> user\r
+> whoami; pwd
+< user
+< /home/user
+> exit
+> who | grep -c user
+< 0
+> userdel bob; userdel -r alice; id alice
+< no such user
+> ls /home
+!< alice
