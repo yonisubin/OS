@@ -279,3 +279,28 @@ fn tcp_duplicates_only() {
 fn tcp_reordering_only() {
     transfer(0, 0, 200, 1 << 18);
 }
+
+#[test]
+fn tcp_keepalive() {
+    let mut l = Link::new(0, 0, 0);
+    l.a.tcp.keepalive_timing = Some((1000, 100, 3));
+    let lst = l.b.tcp_listen([0; 4], 80, 4).unwrap();
+    let c = l.a.tcp_connect(([0; 4], 0), ([10, 0, 0, 2], 80)).unwrap();
+    for _ in 0..100 {
+        l.step();
+    }
+    let _s = l.b.tcp_accept(lst).unwrap().expect("accepted");
+    l.a.tcp.set_keepalive(c, true);
+    // An idle but healthy connection survives: the probes are answered.
+    for _ in 0..5000 {
+        l.step();
+    }
+    assert_eq!(l.a.tcp.state(c), Some(State::Established));
+    // The peer vanishes: three unanswered probes close the connection.
+    l.loss = 1000;
+    for _ in 0..1500 {
+        l.step();
+    }
+    assert_eq!(l.a.tcp.state(c), Some(State::Closed));
+    assert_eq!(l.a.tcp.take_error(c), Some(crate::Error::TimedOut));
+}

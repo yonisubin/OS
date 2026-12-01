@@ -288,7 +288,8 @@ Phase 2 (a complete basic system, then networking):
 | N1 sockets and Unix-domain sockets | Done |
 | N2 virtio-net, TCP/IP stack (`crates/net`), ICMP/UDP/TCP sockets, ifconfig/ip/route/arp/ping | Done |
 | N3 DHCP client, DNS resolver, nslookup/host | Done |
-| N4–N6 TCP tools, network applications, emulator gateway | Planned |
+| N4 TCP keep-alive, nc, telnet, netstat/ss | Done |
+| N5–N6 network applications, emulator gateway | Planned |
 | N7 TLS in the guest | Stretch |
 
 Where the work differs from the plan:

@@ -177,6 +177,7 @@ const DEFAULT_PASSWORDS: &[(&str, &str)] = &[("root", "rux32"), ("user", "user")
 /// Extra names for programs (symbolic links in /bin).
 const ALIASES: &[(&str, &str)] = &[
     ("[", "test"),
+    ("ss", "netstat"),
     ("egrep", "grep"),
     ("fgrep", "grep"),
     ("unexpand", "expand"),

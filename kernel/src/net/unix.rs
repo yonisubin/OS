@@ -90,6 +90,26 @@ pub struct UnixSocket {
 /// Bound names: canonical path or `@abstract` -> socket.
 static NAMES: SpinLock<BTreeMap<String, Weak<Socket>>> = SpinLock::new(BTreeMap::new());
 
+/// /proc/net/unix: bound sockets (`path type state`).
+pub fn proc_list() -> String {
+    let mut o = String::from("path type state\n");
+    for (name, w) in NAMES.lock().iter() {
+        let Some(s) = w.upgrade() else { continue };
+        let ty = if s.ty == SOCK_STREAM {
+            "STREAM"
+        } else {
+            "DGRAM"
+        };
+        let st = if s.is_listening() {
+            "LISTEN"
+        } else {
+            "UNCONNECTED"
+        };
+        o.push_str(&alloc::format!("{name} {ty} {st}\n"));
+    }
+    o
+}
+
 fn key_of(addr: &SockAddr) -> KResult<String> {
     match addr {
         SockAddr::Unix(p) if p.starts_with('@') => Ok(p.clone()),

@@ -279,6 +279,16 @@ Tests:
   - the selftest case `dns_resolver`, where a child process serves DNS on 127.0.0.1:5353: one name over UDP, another truncated over UDP and answered over TCP;
   - scenario `13-dhcp-dns.txt`, covering the boot-time lease, resolv.conf, `dhcpc -n`, refusal for non-root users and a resolver timeout.
 
+## N4: TCP tools
+
+- **TCP** came with the stack in N2. N4 adds keep-alive (`SO_KEEPALIVE`), with Linux's timings: the first probe after 2 hours idle, then one every 75 s, and the connection is dropped after 9 unanswered probes. A host test with shortened timers checks that answered probes keep a connection and unanswered ones close it with `ETIMEDOUT`. `SO_KEEPALIVE` and `TCP_NODELAY` take effect as soon as they are set, and accepted sockets inherit the listener's options.
+- **`/proc/net/unix`** lists bound Unix sockets, for `netstat -x`.
+- **Commands:**
+  - `nc` (netcat): TCP and UDP clients and servers (`-l`, `-k`, `-u`), port checks (`-z`, with ranges), connect and idle timeouts (`-w`), and closing after standard input ends (`-q`). At the end of standard input it shuts down the sending side, so the peer sees end-of-file while replies still arrive. When the peer finishes first, input that is already waiting is still sent.
+  - `telnet`: line-mode relay that refuses option negotiation and ends on `^]`.
+  - `netstat`, also installed as `ss`: TCP, UDP and Unix sockets (`-t`, `-u`, `-x`, `-l`, `-a`), the routing table (`-r`) and interface counters (`-i`).
+- **Tests:** scenario `14-tcp.txt` runs on both machines over loopback. It covers a one-way transfer, a two-way exchange, 100 KB compared with `cmp`, `netstat`/`ss` showing a listener, `nc -z` for open and closed ports, a UDP exchange and `telnet`.
+
 ## Source map
 
 | Path | Purpose |

@@ -121,6 +121,7 @@ top                        # live process view (q quits)
 ifconfig; ip route         # network: eth0 is 10.0.2.15 on QEMU
 ping -c 3 gateway          # QEMU's gateway (ping 127.0.0.1 works everywhere)
 host example.com           # DNS (eth0 is configured by dhcpc at boot)
+nc -l 7000 & echo hi | nc localhost 7000   # TCP; also telnet, netstat, ss
 cd /tmp; echo 'fn main() { println!("{}", 6 * 7); }' > a.rs; rxc a.rs && ./a
 poweroff
 ```
