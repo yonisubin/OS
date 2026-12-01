@@ -145,7 +145,7 @@ pub extern "C" fn kmain(hart_id: usize, dtb: usize) -> ! {
             console::enable_rx_interrupt();
         }
     }
-    // virtio devices (only block devices are used for now).
+    // virtio devices: block and network.
     for node in fdt.all_compatible("virtio,mmio") {
         let Some((base, size)) = node.reg().next() else {
             continue;
@@ -161,6 +161,17 @@ pub extern "C" fn kmain(hart_id: usize, dtb: usize) -> ! {
                 drivers::plic::enable(irq, drivers::virtio::blk::interrupt);
             }
             fs::add_disk(disk);
+        // SAFETY: as above.
+        } else if let Some(nic) = unsafe { drivers::virtio::net::VirtioNet::probe(va) } {
+            let m = nic.mac;
+            let name = net::inet::add_device(nic);
+            if let Some(irq) = node.interrupt() {
+                drivers::plic::enable(irq, net::inet::interrupt);
+            }
+            kinfo!(
+                "net    : {name}: virtio-net at {base:#x}, MAC {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
+                m[0], m[1], m[2], m[3], m[4], m[5]
+            );
         }
     }
     if let Some((base, size)) = fdt
@@ -172,6 +183,7 @@ pub extern "C" fn kmain(hart_id: usize, dtb: usize) -> ! {
         unsafe { time::init_goldfish(va) };
     }
 
+    proc::spawn_kernel_thread("netd", net::inet::netd);
     proc::spawn_kernel_thread("kinit", kinit);
     // This boot stack now becomes hart 0's scheduler stack.
     proc::sched::run()

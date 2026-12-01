@@ -15,6 +15,7 @@ buddy = { path = "../crates/buddy" }
 abi = { path = "../crates/abi" }
 elf = { path = "../crates/elf" }
 ext2 = { path = "../crates/ext2" }
+net = { path = "../crates/net" }
 
 [features]
 ktest = []

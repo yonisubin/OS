@@ -100,6 +100,9 @@ impl Inode for ProcRoot {
             let pid = crate::proc::current().pid;
             return Ok(Arc::new(SelfLink(pid)));
         }
+        if name == "net" {
+            return Ok(Arc::new(NetDir));
+        }
         if SYS_FILES.contains(&name) {
             return Ok(Arc::new(ProcFile {
                 kind: FileKind::Sys(String::from(name)),
@@ -124,6 +127,11 @@ impl Inode for ProcRoot {
             name: String::from("self"),
             ino: 9,
             kind: abi::dt::LNK,
+        });
+        v.push(DirEntry {
+            name: String::from("net"),
+            ino: 10,
+            kind: abi::dt::DIR,
         });
         let mut pids: Vec<Pid> = task::all().iter().map(|t| t.pid).collect();
         pids.sort_unstable();
@@ -162,6 +170,42 @@ impl Inode for SelfLink {
     fn fs_id(&self) -> usize {
         FS_ID
     }
+    inode_any!();
+}
+
+/// /proc/net: network state.
+struct NetDir;
+
+impl Inode for NetDir {
+    fn stat(&self) -> abi::Stat {
+        dir_stat(10)
+    }
+
+    fn lookup(&self, name: &str) -> KResult<Arc<dyn Inode>> {
+        if !crate::net::inet::PROC_FILES.contains(&name) {
+            return Err(Errno::ENOENT);
+        }
+        Ok(Arc::new(ProcFile {
+            kind: FileKind::Net(String::from(name)),
+        }))
+    }
+
+    fn readdir(&self) -> KResult<Vec<DirEntry>> {
+        Ok(crate::net::inet::PROC_FILES
+            .iter()
+            .enumerate()
+            .map(|(i, n)| DirEntry {
+                name: String::from(*n),
+                ino: 0x40 + i as u32,
+                kind: abi::dt::REG,
+            })
+            .collect())
+    }
+
+    fn fs_id(&self) -> usize {
+        FS_ID
+    }
+
     inode_any!();
 }
 
@@ -217,6 +261,7 @@ impl Inode for PidDir {
 
 enum FileKind {
     Sys(String),
+    Net(String),
     Pid(Pid, String),
 }
 
@@ -237,6 +282,7 @@ impl ProcFile {
     fn content(&self) -> KResult<String> {
         match &self.kind {
             FileKind::Sys(n) => sys_file(n).ok_or(Errno::ENOENT),
+            FileKind::Net(n) => crate::net::inet::proc_file(n).ok_or(Errno::ENOENT),
             FileKind::Pid(pid, n) => {
                 let t = task::find(*pid).ok_or(Errno::ENOENT)?;
                 let name = t.name();

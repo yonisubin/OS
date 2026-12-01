@@ -118,6 +118,8 @@ selftest                   # run the in-guest test suite
 man ls                     # manual pages (apropos WORD searches them)
 vi notes.txt               # or: edit notes.txt (nano-style, good on phones)
 top                        # live process view (q quits)
+ifconfig; ip route         # network: eth0 is 10.0.2.15 on QEMU
+ping -c 3 gateway          # QEMU's gateway (ping 127.0.0.1 works everywhere)
 cd /tmp; echo 'fn main() { println!("{}", 6 * 7); }' > a.rs; rxc a.rs && ./a
 poweroff
 ```
@@ -127,7 +129,7 @@ poweroff
 | Path | Contents |
 |---|---|
 | `kernel/` | The kernel |
-| `crates/` | `no_std` libraries shared by the kernel, user space and host tools: `abi`, `elf`, `fdt`, `buddy`, `ext2` |
+| `crates/` | `no_std` libraries shared by the kernel, user space and host tools: `abi`, `elf`, `fdt`, `buddy`, `ext2`, `net` (TCP/IP stack), `textkit` |
 | `user/ulib`, `user/apps` | User runtime library and programs |
 | `user/rootfs/` | Files copied into the root file system (`/etc/...`) |
 | `tools/mkfs-rux/` | Host tool that creates and reads ext2 images |

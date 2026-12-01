@@ -64,6 +64,9 @@ sp ->  argc
 | `SysInfo` | `u32 uptime, totalram, freeram, procs, mem_unit` |
 | `StatFs` | `u32 block_size, blocks, free_blocks, files, free_files` |
 | `Tms` | `u32 utime, stime, cutime, cstime` (clock ticks, 100 Hz) |
+| `IfReq` | `u8 name[16]`, then a 16-byte union: a `sockaddr_in`, `i16` flags, an `i32` MTU or index, or a hardware address (`u16` family 1, then 6 bytes) |
+| `IfConf` | `i32 len`, `usize buf` (an array of `IfReq`; `buf = 0` asks for the size) |
+| `RtEntry` | `u8 dst[4], mask[4], gw[4]`, `u16 flags` (`RTF_UP`, `RTF_GATEWAY`, `RTF_HOST`), `u16 metric`, `u8 dev[16]`. This is Rux32's own layout, used by `SIOCADDRT`, `SIOCDELRT` and `SIOCDARP`. |
 
 Signal masks are 32-bit; signal `n` is bit `n-1`.
 

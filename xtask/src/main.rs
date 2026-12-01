@@ -457,9 +457,16 @@ pub struct Machine<'a> {
     pub kernel: &'a Path,
     pub disk: Option<&'a Path>,
     pub append: &'a str,
+    /// QEMU `hostfwd` rules, e.g. `tcp::8080-:80`.
+    pub hostfwd: &'a [&'a str],
 }
 
 static USE_EMU: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether machines run on rux-emu instead of QEMU.
+pub fn using_emu() -> bool {
+    USE_EMU.load(std::sync::atomic::Ordering::Relaxed)
+}
 
 /// Builds the rux-emu emulator and selects it instead of QEMU.
 fn use_emu() {
@@ -502,12 +509,19 @@ fn qemu_command(m: &Machine) -> Command {
     if !m.append.is_empty() {
         c.args(["-append", m.append]);
     }
+    c.args(["-global", "virtio-mmio.force-legacy=false"]);
     if let Some(d) = m.disk {
-        c.args(["-global", "virtio-mmio.force-legacy=false"])
-            .arg("-drive")
+        c.arg("-drive")
             .arg(format!("file={},format=raw,id=hd0,if=none", d.display()))
             .args(["-device", "virtio-blk-device,drive=hd0"]);
     }
+    // User-mode networking: the guest is 10.0.2.15, the host 10.0.2.2.
+    let mut netdev = String::from("user,id=n0");
+    for f in m.hostfwd {
+        netdev.push_str(&format!(",hostfwd={f}"));
+    }
+    c.args(["-netdev", &netdev])
+        .args(["-device", "virtio-net-device,netdev=n0"]);
     c
 }
 
@@ -532,6 +546,7 @@ fn run(opts: &Opts) {
         kernel: &kernel,
         disk: (!opts.ram).then_some(img.as_path()),
         append: "init.autologin=root",
+        hostfwd: &[],
     });
     if opts.gdb {
         c.args(["-s", "-S"]);
@@ -624,6 +639,7 @@ fn boot_and_capture(kernel: &Path, append: &str) -> String {
         kernel,
         disk: None,
         append,
+        hostfwd: &[],
     })
     .stdin(Stdio::null())
     .stdout(Stdio::piped())

@@ -41,6 +41,7 @@ dependencies = [
  "elf",
  "ext2",
  "fdt",
+ "net",
 ]
 
 [[package]]
@@ -49,6 +50,10 @@ version = "0.1.0"
 dependencies = [
  "ext2",
 ]
+
+[[package]]
+name = "net"
+version = "0.1.0"
 
 [[package]]
 name = "rux-emu"

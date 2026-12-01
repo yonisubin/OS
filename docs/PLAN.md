@@ -286,7 +286,8 @@ Phase 2 (a complete basic system, then networking):
 | U3 everyday tools (about 110 programs, editors, pager, manuals, browser screen terminal) | Done |
 | U4 users and login | Done |
 | N1 sockets and Unix-domain sockets | Done |
-| N2–N6 networking (virtio-net, IPv4/UDP/TCP, DHCP/DNS, tools, emulator gateway) | Planned |
+| N2 virtio-net, TCP/IP stack (`crates/net`), ICMP/UDP/TCP sockets, ifconfig/ip/route/arp/ping | Done |
+| N3–N6 DHCP/DNS, TCP tools, network applications, emulator gateway | Planned |
 | N7 TLS in the guest | Stretch |
 
 Where the work differs from the plan:

@@ -1,0 +1,17 @@
+# Boot script, run by init before the login prompt.
+
+# Network interfaces from /etc/network.conf. Each line is
+#   IFACE ADDRESS/PREFIX [GATEWAY]
+# and is skipped when the interface does not exist.
+if [ -f /etc/network.conf ]; then
+    while read -r ifc addr gw; do
+        case "$ifc" in
+            '' | '#'*) continue ;;
+        esac
+        grep -q "^$ifc " /proc/net/ifaces || continue
+        ip addr add "$addr" dev "$ifc" && ip link set "$ifc" up
+        if [ -n "$gw" ]; then
+            ip route add default via "$gw" dev "$ifc"
+        fi
+    done < /etc/network.conf
+fi

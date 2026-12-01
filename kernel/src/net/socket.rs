@@ -1,6 +1,7 @@
 //! Sockets as files: a `Socket` is an inode whose operations dispatch to a
 //! protocol implementation.
 
+use super::inet::InetSocket;
 use super::unix::UnixSocket;
 use crate::error::{Errno, KResult};
 use crate::fs::vfs::{inode_any, Inode};
@@ -32,6 +33,7 @@ pub struct Received {
 
 pub enum Proto {
     Unix(UnixSocket),
+    Inet(InetSocket),
 }
 
 /// Socket options common to all protocols.
@@ -83,7 +85,11 @@ impl Socket {
                 }
                 Ok(Socket::new(domain, ty, Proto::Unix(UnixSocket::new(ty))))
             }
-            AF_INET => Err(Errno::EAFNOSUPPORT),
+            AF_INET => Ok(Socket::new(
+                domain,
+                ty,
+                Proto::Inet(InetSocket::new(ty, protocol)?),
+            )),
             _ => Err(Errno::EAFNOSUPPORT),
         }
     }
@@ -91,24 +97,28 @@ impl Socket {
     pub fn bind(self: &Arc<Self>, addr: SockAddr) -> KResult<()> {
         match &self.proto {
             Proto::Unix(u) => u.bind(self, addr),
+            Proto::Inet(i) => i.bind(addr, &self.opts.lock()),
         }
     }
 
     pub fn listen(self: &Arc<Self>, backlog: usize) -> KResult<()> {
         match &self.proto {
             Proto::Unix(u) => u.listen(backlog),
+            Proto::Inet(i) => i.listen(backlog),
         }
     }
 
     pub fn accept(self: &Arc<Self>, nonblock: bool) -> KResult<(Arc<Socket>, Option<SockAddr>)> {
         match &self.proto {
             Proto::Unix(u) => u.accept(nonblock),
+            Proto::Inet(i) => i.accept(nonblock, self.timeout(true)),
         }
     }
 
     pub fn connect(self: &Arc<Self>, addr: SockAddr, nonblock: bool) -> KResult<()> {
         match &self.proto {
             Proto::Unix(u) => u.connect(self, addr, nonblock),
+            Proto::Inet(i) => i.connect(addr, nonblock, self.timeout(false)),
         }
     }
 
@@ -121,6 +131,10 @@ impl Socket {
     ) -> KResult<usize> {
         let r = match &self.proto {
             Proto::Unix(u) => u.send(self, data, rights, to, flags),
+            Proto::Inet(i) => {
+                let o = *self.opts.lock();
+                i.send(data, to, flags & MSG_DONTWAIT != 0, o.snd_timeout, &o)
+            }
         };
         if r == Err(Errno::EPIPE) && flags & MSG_NOSIGNAL == 0 {
             let me = crate::proc::current();
@@ -132,35 +146,43 @@ impl Socket {
     pub fn recv(&self, buf: &mut [u8], flags: u32) -> KResult<Received> {
         match &self.proto {
             Proto::Unix(u) => u.recv(buf, flags, self.timeout(true)),
+            Proto::Inet(i) => i.recv(buf, flags, flags & MSG_DONTWAIT != 0, self.timeout(true)),
         }
     }
 
     pub fn shutdown(&self, how: u32) -> KResult<()> {
         match &self.proto {
             Proto::Unix(u) => u.shutdown(how),
+            Proto::Inet(i) => i.shutdown(how),
         }
     }
 
     pub fn local_addr(&self) -> SockAddr {
         match &self.proto {
             Proto::Unix(u) => u.local_addr(),
+            Proto::Inet(i) => i.local_addr(),
         }
     }
 
     pub fn peer_addr(&self) -> KResult<SockAddr> {
         match &self.proto {
             Proto::Unix(u) => u.peer_addr(),
+            Proto::Inet(i) => i.peer_addr(),
         }
     }
 
     /// Pending error for SO_ERROR (cleared when read).
     pub fn take_error(&self) -> i32 {
-        0
+        match &self.proto {
+            Proto::Unix(_) => 0,
+            Proto::Inet(i) => i.take_error(),
+        }
     }
 
     pub fn is_listening(&self) -> bool {
         match &self.proto {
             Proto::Unix(u) => u.is_listening(),
+            Proto::Inet(i) => i.is_listening(),
         }
     }
 
@@ -203,9 +225,14 @@ impl Inode for Socket {
         self.send(buf, Vec::new(), None, f)
     }
 
+    fn ioctl(&self, req: u32, arg: usize) -> KResult<usize> {
+        super::inet::ioctl(req, arg)
+    }
+
     fn poll(&self) -> u16 {
         match &self.proto {
             Proto::Unix(u) => u.poll(),
+            Proto::Inet(i) => i.poll(),
         }
     }
 

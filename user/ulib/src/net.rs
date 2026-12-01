@@ -1,5 +1,5 @@
-//! Sockets: raw system calls and small wrappers for Unix-domain and
-//! (once the network stack exists) IPv4 sockets.
+//! Sockets: raw system calls, small wrappers for Unix-domain and IPv4
+//! sockets, address helpers, and interface and route configuration.
 
 use crate::sys::{self, Errno, SysResult};
 use abi::net::*;
@@ -394,4 +394,264 @@ impl Drop for Listener {
     fn drop(&mut self) {
         let _ = sys::close(self.0);
     }
+}
+
+// ---- IPv4 helpers ----
+
+/// Parses dotted-quad notation.
+pub fn parse_ip(s: &str) -> Option<[u8; 4]> {
+    let mut ip = [0u8; 4];
+    let mut n = 0;
+    for part in s.split('.') {
+        if n == 4 || part.is_empty() || part.len() > 3 || !part.bytes().all(|b| b.is_ascii_digit())
+        {
+            return None;
+        }
+        ip[n] = part.parse().ok()?;
+        n += 1;
+    }
+    (n == 4).then_some(ip)
+}
+
+pub fn ip_str(ip: [u8; 4]) -> String {
+    alloc::format!("{}.{}.{}.{}", ip[0], ip[1], ip[2], ip[3])
+}
+
+/// Netmask of a prefix length.
+pub fn prefix_mask(prefix: u8) -> [u8; 4] {
+    let m = if prefix == 0 {
+        0
+    } else {
+        u32::MAX << (32 - prefix.min(32) as u32)
+    };
+    m.to_be_bytes()
+}
+
+/// Prefix length of a netmask (`None` if the mask is not contiguous).
+pub fn mask_prefix(mask: [u8; 4]) -> Option<u8> {
+    let m = u32::from_be_bytes(mask);
+    let p = m.leading_ones();
+    (m.checked_shl(p).unwrap_or(0) == 0).then_some(p as u8)
+}
+
+/// Parses `a.b.c.d/prefix` (prefix optional).
+pub fn parse_cidr(s: &str) -> Option<([u8; 4], Option<u8>)> {
+    match s.split_once('/') {
+        Some((a, p)) => {
+            let p: u8 = p.parse().ok()?;
+            (p <= 32).then_some((parse_ip(a)?, Some(p)))
+        }
+        None => Some((parse_ip(s)?, None)),
+    }
+}
+
+/// Looks a host name up: a dotted quad, `localhost`, then /etc/hosts.
+pub fn resolve(name: &str) -> Option<[u8; 4]> {
+    if let Some(ip) = parse_ip(name) {
+        return Some(ip);
+    }
+    if let Ok(t) = crate::fs::read_to_string("/etc/hosts") {
+        for l in t.lines() {
+            let l = l.split('#').next().unwrap_or("");
+            let mut f = l.split_whitespace();
+            if let Some(ip) = f.next().and_then(parse_ip) {
+                if f.any(|n| n.eq_ignore_ascii_case(name)) {
+                    return Some(ip);
+                }
+            }
+        }
+    }
+    name.eq_ignore_ascii_case("localhost")
+        .then_some([127, 0, 0, 1])
+}
+
+/// The address of an `Addr::Inet`.
+pub fn inet(ip: [u8; 4], port: u16) -> Addr {
+    Addr::Inet(ip, port)
+}
+
+// ---- interfaces and routes ----
+
+/// One interface, as listed in /proc/net/ifaces and /proc/net/dev.
+#[derive(Clone, Debug, Default)]
+pub struct Iface {
+    pub name: String,
+    pub addr: [u8; 4],
+    pub prefix: u8,
+    pub mac: String,
+    pub flags: u16,
+    pub mtu: u32,
+    pub rx_bytes: u64,
+    pub rx_packets: u64,
+    pub rx_dropped: u64,
+    pub tx_bytes: u64,
+    pub tx_packets: u64,
+}
+
+impl Iface {
+    pub fn up(&self) -> bool {
+        self.flags & IFF_UP != 0
+    }
+    pub fn loopback(&self) -> bool {
+        self.flags & IFF_LOOPBACK != 0
+    }
+}
+
+fn table(path: &str) -> Vec<Vec<String>> {
+    crate::fs::read_to_string(path)
+        .unwrap_or_default()
+        .lines()
+        .skip(1)
+        .map(|l| l.split_whitespace().map(String::from).collect())
+        .collect()
+}
+
+pub fn ifaces() -> Vec<Iface> {
+    let mut v: Vec<Iface> = table("/proc/net/ifaces")
+        .into_iter()
+        .filter(|f| f.len() >= 6)
+        .map(|f| Iface {
+            name: f[0].clone(),
+            addr: parse_ip(&f[1]).unwrap_or([0; 4]),
+            prefix: f[2].parse().unwrap_or(0),
+            mac: f[3].clone(),
+            flags: u16::from_str_radix(f[4].trim_start_matches("0x"), 16).unwrap_or(0),
+            mtu: f[5].parse().unwrap_or(0),
+            ..Default::default()
+        })
+        .collect();
+    for f in table("/proc/net/dev") {
+        if let Some(i) = v.iter_mut().find(|i| f.first() == Some(&i.name)) {
+            let n = |k: usize| f.get(k).and_then(|x| x.parse().ok()).unwrap_or(0);
+            i.rx_bytes = n(1);
+            i.rx_packets = n(2);
+            i.rx_dropped = n(3);
+            i.tx_bytes = n(4);
+            i.tx_packets = n(5);
+        }
+    }
+    v
+}
+
+/// A routing table row (`dest prefix gateway iface`).
+#[derive(Clone, Debug)]
+pub struct RouteInfo {
+    pub dst: [u8; 4],
+    pub prefix: u8,
+    pub gw: [u8; 4],
+    pub dev: String,
+}
+
+pub fn routes() -> Vec<RouteInfo> {
+    table("/proc/net/route")
+        .into_iter()
+        .filter(|f| f.len() >= 4)
+        .map(|f| RouteInfo {
+            dst: parse_ip(&f[0]).unwrap_or([0; 4]),
+            prefix: f[1].parse().unwrap_or(0),
+            gw: parse_ip(&f[2]).unwrap_or([0; 4]),
+            dev: f[3].clone(),
+        })
+        .collect()
+}
+
+/// ARP cache rows: (address, hardware address, interface).
+pub fn arp_table() -> Vec<(String, String, String)> {
+    table("/proc/net/arp")
+        .into_iter()
+        .filter(|f| f.len() >= 3)
+        .map(|f| (f[0].clone(), f[1].clone(), f[2].clone()))
+        .collect()
+}
+
+fn ifreq(name: &str) -> IfReq {
+    let mut r = IfReq::default();
+    let n = name.len().min(15);
+    r.name[..n].copy_from_slice(&name.as_bytes()[..n]);
+    r
+}
+
+fn ctl_socket() -> SysResult<i32> {
+    socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0)
+}
+
+fn if_ioctl(req: u32, r: &mut IfReq) -> SysResult<()> {
+    let fd = ctl_socket()?;
+    let res = sys::ioctl(fd, req, r as *mut IfReq as usize);
+    let _ = sys::close(fd);
+    res.map(|_| ())
+}
+
+fn sin_data(ip: [u8; 4]) -> [u8; 16] {
+    let mut d = [0u8; 16];
+    d[..2].copy_from_slice(&AF_INET.to_le_bytes());
+    d[4..8].copy_from_slice(&ip);
+    d
+}
+
+/// Sets an interface's address (and prefix length, if given).
+pub fn set_addr(name: &str, ip: [u8; 4], prefix: Option<u8>) -> SysResult<()> {
+    let mut r = ifreq(name);
+    r.data = sin_data(ip);
+    if_ioctl(SIOCSIFADDR, &mut r)?;
+    if let Some(p) = prefix {
+        let mut r = ifreq(name);
+        r.data = sin_data(prefix_mask(p));
+        if_ioctl(SIOCSIFNETMASK, &mut r)?;
+    }
+    Ok(())
+}
+
+/// Brings an interface up or down.
+pub fn set_up(name: &str, up: bool) -> SysResult<()> {
+    let mut r = ifreq(name);
+    if_ioctl(SIOCGIFFLAGS, &mut r)?;
+    let mut f = u16::from_le_bytes([r.data[0], r.data[1]]);
+    if up {
+        f |= IFF_UP;
+    } else {
+        f &= !IFF_UP;
+    }
+    r.data[..2].copy_from_slice(&f.to_le_bytes());
+    if_ioctl(SIOCSIFFLAGS, &mut r)
+}
+
+fn rt_ioctl(req: u32, rt: &RtEntry) -> SysResult<()> {
+    let fd = ctl_socket()?;
+    let res = sys::ioctl(fd, req, rt as *const RtEntry as usize);
+    let _ = sys::close(fd);
+    res.map(|_| ())
+}
+
+fn rtentry(dst: [u8; 4], prefix: u8, gw: Option<[u8; 4]>, dev: Option<&str>) -> RtEntry {
+    let mut rt = RtEntry {
+        dst,
+        mask: prefix_mask(prefix),
+        gw: gw.unwrap_or([0; 4]),
+        flags: RTF_UP | if gw.is_some() { RTF_GATEWAY } else { 0 },
+        ..Default::default()
+    };
+    if let Some(d) = dev {
+        let n = d.len().min(15);
+        rt.dev[..n].copy_from_slice(&d.as_bytes()[..n]);
+    }
+    rt
+}
+
+pub fn add_route(
+    dst: [u8; 4],
+    prefix: u8,
+    gw: Option<[u8; 4]>,
+    dev: Option<&str>,
+) -> SysResult<()> {
+    rt_ioctl(SIOCADDRT, &rtentry(dst, prefix, gw, dev))
+}
+
+pub fn del_route(dst: [u8; 4], prefix: u8) -> SysResult<()> {
+    rt_ioctl(SIOCDELRT, &rtentry(dst, prefix, None, None))
+}
+
+/// Removes an ARP cache entry (0.0.0.0: all of them).
+pub fn arp_delete(ip: [u8; 4]) -> SysResult<()> {
+    rt_ioctl(SIOCDARP, &rtentry(ip, 32, None, None))
 }

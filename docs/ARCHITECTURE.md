@@ -240,6 +240,27 @@ Tests:
 - **`ulib::net`:** raw wrappers, an `Addr` type, `Stream`/`Listener`, and `send_fds`/`recv_fds`.
 - **Tests:** the selftest case `unix_sockets` covers a socketpair echo, a path server with `poll` on the listener, `EADDRINUSE`, abstract datagrams with sender addresses, and descriptor passing.
 
+## N2: network devices, IPv4, ICMP (and the TCP/IP stack)
+
+- **`crates/net`** is a sans-IO TCP/IP stack (`no_std` + `alloc`). Callers feed it frames (`Stack::input`), call `Stack::poll(now_ms)` for timers and loopback delivery, and collect outgoing frames from `stack.tx`. Nothing in it touches hardware, so it is tested on the host and the emulator's gateway (N6) can reuse it.
+  - `wire.rs` parses and builds Ethernet, ARP, IPv4, ICMP, UDP and TCP headers, with checksums.
+  - `stack.rs` covers interfaces (index 0 is `lo`, 127.0.0.1/8), routing (connected networks first, then the longest matching route), an ARP cache with a queue of packets waiting for resolution and retries, IPv4 fragment reassembly, ICMP echo (with ping sockets), and UDP sockets with ephemeral ports, broadcast and port-unreachable errors.
+  - `tcp.rs` is a full TCP: the state machine with TIME_WAIT and a listen backlog; MSS and window-scale options; RFC 6298 retransmission timers with Karn's rule; go-back-N after a timeout; fast retransmit; Reno congestion control; Nagle; an out-of-order queue; and zero-window probes.
+  - Host tests connect two stacks through a simulated link that loses, duplicates and reorders packets. They move 1 MiB intact in each case, check refused connections and ping, and feed random frames to check the stack never panics.
+- **Driver:** `kernel/src/drivers/virtio/net.rs` is a modern virtio-net MMIO driver. It has one receive queue and one transmit queue, each with page-sized buffers, and reads the MAC address from configuration space. Each probed device becomes `eth0`, `eth1`, ...
+- **Kernel glue** (`kernel/src/net/inet.rs`):
+  - The stack lives behind one lock. Every socket operation runs through `inet::with`, which afterwards delivers loopback traffic, passes queued frames to the devices (with a backlog when their rings are full), and wakes waiters if the stack's change counter moved.
+  - The `netd` kernel thread is woken by device interrupts and by every timer tick. It receives frames, runs the protocol timers, and wakes blocked socket calls so they re-check their condition and timeouts.
+  - `AF_INET` sockets (`Proto::Inet`) are TCP (`SOCK_STREAM`), UDP (`SOCK_DGRAM`) and ICMP echo (`SOCK_DGRAM` with `IPPROTO_ICMP`, Linux's unprivileged ping socket). They support blocking and non-blocking use, `poll`, `SO_RCVTIMEO`, `SO_ERROR` and `shutdown`.
+  - Interface and routing ioctls work on any socket. They are `SIOCGIFCONF`, `SIOC[GS]IFADDR`, `SIOC[GS]IFNETMASK` and `SIOC[GS]IFFLAGS`, `SIOCGIFHWADDR`/`MTU`/`INDEX`, `SIOCADDRT`/`SIOCDELRT` (with Rux32's simplified `RtEntry`) and `SIOCDARP`. Changing anything needs root.
+  - `/proc/net/{dev,ifaces,route,arp,tcp,udp}` list the stack's state in simple whitespace-separated tables with a header line.
+- **Boot configuration:** init runs `/etc/rc` before the login prompt. It applies `/etc/network.conf` (`IFACE ADDRESS/PREFIX [GATEWAY]`) to the interfaces that exist; on QEMU that gives eth0 10.0.2.15/24 with gateway 10.0.2.2. `/etc/hosts` names the gateway.
+- **Commands:** `ifconfig`, `ip` (addr, link, route, neigh), `route`, `arp` and `ping`. They read `/proc/net` and use the ioctls through helpers in `ulib::net`. That module also parses addresses and resolves names (dotted quads, then `/etc/hosts`).
+- **Tests:**
+  - the host tests of `crates/net`;
+  - the selftest case `inet_loopback`, covering UDP with ephemeral ports and `ECONNREFUSED`, and TCP connection refused and 256 KiB each way between two processes;
+  - scenario `12-net.txt`. Lines marked `@qemu` need QEMU's network and are skipped on rux-emu until N6.
+
 ## Source map
 
 | Path | Purpose |
@@ -263,6 +284,9 @@ Tests:
 | `emu/core`, `emu/cli` | rux-emu emulator library and command-line front end |
 | `crates/rxc`, `tools/rxc` | The rxc compiler and its host front end |
 | `tests/rxc/` | rxc golden programs (valid Rust) |
+| `crates/net` | TCP/IP stack (Ethernet, ARP, IPv4, ICMP, UDP, TCP) |
+| `kernel/src/net/` | Sockets: socket files, Unix sockets, internet sockets and network devices |
+| `kernel/src/drivers/virtio/net.rs` | virtio-net driver |
 | `crates/textkit` | Regex, hashes, DEFLATE/gzip, float maths (shared by programs) |
 | `tests/utils/` | Golden tests for user programs (`cargo xtask utils-test`) |
 | `xtask/` | `cargo xtask build/run/test` |

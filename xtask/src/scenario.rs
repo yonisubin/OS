@@ -10,7 +10,7 @@
 //!   `~ secs`       pause (e.g. to let a job start before sending ^C)
 //!   `= prompt`     wait for the shell prompt
 
-use crate::{fail, qemu, root, Machine};
+use crate::{fail, qemu, root, using_emu, Machine};
 use std::io::{Read, Write};
 use std::path::Path;
 use std::process::Stdio;
@@ -140,6 +140,7 @@ pub fn run_all_with(kernel: &Path, disk: Option<&Path>, dir: &Path) {
         kernel,
         disk,
         append: "init.autologin=root",
+        hostfwd: &[],
     })
     .stdin(Stdio::piped())
     .stdout(Stdio::piped())
@@ -179,6 +180,12 @@ pub fn run_all_with(kernel: &Path, disk: Option<&Path>, dir: &Path) {
             if line.is_empty() || line.starts_with('#') {
                 continue;
             }
+            // `@qemu ` lines need QEMU's devices (e.g. its network).
+            let line = match line.strip_prefix("@qemu ") {
+                Some(_) if using_emu() => continue,
+                Some(rest) => rest,
+                None => line,
+            };
             if let Some(keys) = line.strip_prefix(">>> ") {
                 // Raw keys sent immediately (to a running program).
                 con.send(&unescape_keys(keys));

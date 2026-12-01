@@ -1,0 +1,6 @@
+[package]
+name = "net"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Rux32 TCP/IP stack (no_std): Ethernet, ARP, IPv4, ICMP, UDP, TCP"
