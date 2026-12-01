@@ -1,0 +1,6 @@
+[package]
+name = "wsproto"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Rux32 window system protocol: messages between wsd and its clients, keymap"

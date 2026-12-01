@@ -1,5 +1,327 @@
-//! Rux32 GUI toolkit and shared code for the graphical programs.
+//! Rux32 GUI toolkit: connecting to the window server, windows backed by
+//! shared memory, a theme and a few widgets. Shared by the graphical
+//! programs in `src/bin`.
+//!
+//! A program connects with [`Display::connect`], creates windows, then
+//! loops on [`Display::wait`], handling [`Msg`] events and redrawing.
 
 #![no_std]
 
 extern crate alloc;
+
+pub mod theme;
+pub mod widgets;
+
+use alloc::collections::VecDeque;
+use alloc::rc::Rc;
+use alloc::string::String;
+use alloc::vec::Vec;
+use gfx::{Canvas, Rect};
+use ulib::net::{SharedMem, UnixStream};
+use ulib::sys::{self, Errno, SysResult};
+pub use wsproto::{flags, Msg};
+
+/// A connection to the window server.
+pub struct Display {
+    sock: Rc<UnixStream>,
+    dec: wsproto::Decoder,
+    queue: VecDeque<Msg>,
+    pub width: u32,
+    pub height: u32,
+    next_id: u32,
+    closed: bool,
+}
+
+fn send(sock: &UnixStream, m: &Msg, fd: Option<i32>) -> SysResult<()> {
+    let bytes = wsproto::encode(m);
+    match fd {
+        Some(fd) => sock.send_all(&bytes, &[fd]),
+        None => sock.send_all(&bytes, &[]),
+    }
+}
+
+/// What `Display::wait` found.
+pub struct Ready {
+    /// Extra descriptors (as passed to `wait`) that are readable.
+    pub fds: Vec<i32>,
+    /// Whether the timeout expired with nothing to do.
+    pub timeout: bool,
+}
+
+impl Display {
+    /// Connects to the window server (`$WSD_SOCKET` or the default path).
+    pub fn connect() -> SysResult<Display> {
+        let path = ulib::env::var("WSD_SOCKET").unwrap_or(wsproto::SOCKET_PATH);
+        let sock = UnixStream::connect(path)?;
+        let mut d = Display {
+            sock: Rc::new(sock),
+            dec: wsproto::Decoder::new(),
+            queue: VecDeque::new(),
+            width: 0,
+            height: 0,
+            next_id: 1,
+            closed: false,
+        };
+        d.send(&Msg::Hello {
+            version: wsproto::VERSION,
+        })?;
+        loop {
+            d.fill(true)?;
+            while let Some(m) = d.decode() {
+                if let Msg::Welcome { width, height } = m {
+                    d.width = width;
+                    d.height = height;
+                    return Ok(d);
+                }
+                d.queue.push_back(m);
+            }
+            if d.closed {
+                return Err(Errno(abi::errno::ECONNRESET));
+            }
+        }
+    }
+
+    pub fn send(&self, m: &Msg) -> SysResult<()> {
+        send(&self.sock, m, None)
+    }
+
+    pub fn fd(&self) -> i32 {
+        self.sock.fd()
+    }
+
+    /// Whether the server went away.
+    pub fn closed(&self) -> bool {
+        self.closed
+    }
+
+    fn decode(&mut self) -> Option<Msg> {
+        match self.dec.next_msg()? {
+            Ok(m) => Some(m),
+            Err(_) => {
+                self.closed = true;
+                None
+            }
+        }
+    }
+
+    /// Reads what the socket has (waiting first if `block`).
+    fn fill(&mut self, block: bool) -> SysResult<()> {
+        self.sock.set_nonblocking(!block)?;
+        let mut buf = [0u8; 4096];
+        loop {
+            match self.sock.recv(&mut buf) {
+                Ok((0, _)) => {
+                    self.closed = true;
+                    return Ok(());
+                }
+                Ok((n, _files)) => {
+                    self.dec.push(&buf[..n]);
+                    self.sock.set_nonblocking(true)?;
+                }
+                Err(e) if e.0 == abi::errno::EAGAIN => return Ok(()),
+                Err(e) if e.0 == abi::errno::EINTR => return Ok(()),
+                Err(e) => return Err(e),
+            }
+        }
+    }
+
+    /// Next event already received, if any.
+    pub fn next_event(&mut self) -> Option<Msg> {
+        if let Some(m) = self.queue.pop_front() {
+            return Some(m);
+        }
+        let _ = self.fill(false);
+        self.decode()
+    }
+
+    /// Waits until an event arrives, one of `fds` is readable, or
+    /// `timeout_ms` passes (-1 = forever). Events are then available from
+    /// `next_event`.
+    pub fn wait(&mut self, fds: &[i32], timeout_ms: i32) -> Ready {
+        if !self.queue.is_empty() {
+            return Ready {
+                fds: Vec::new(),
+                timeout: false,
+            };
+        }
+        let _ = self.fill(false);
+        if let Some(m) = self.decode() {
+            self.queue.push_back(m);
+            return Ready {
+                fds: Vec::new(),
+                timeout: false,
+            };
+        }
+        let mut set: Vec<abi::poll::PollFd> = Vec::with_capacity(fds.len() + 1);
+        set.push(abi::poll::PollFd {
+            fd: self.fd(),
+            events: abi::poll::POLLIN,
+            revents: 0,
+        });
+        for &fd in fds {
+            set.push(abi::poll::PollFd {
+                fd,
+                events: abi::poll::POLLIN,
+                revents: 0,
+            });
+        }
+        let n = sys::poll(&mut set, timeout_ms).unwrap_or(0);
+        if set[0].revents != 0 {
+            let _ = self.fill(false);
+            while let Some(m) = self.decode() {
+                self.queue.push_back(m);
+            }
+            if self.queue.is_empty() && set[0].revents & abi::poll::POLLHUP != 0 {
+                self.closed = true;
+            }
+        }
+        Ready {
+            fds: set[1..]
+                .iter()
+                .filter(|p| p.revents != 0)
+                .map(|p| p.fd)
+                .collect(),
+            timeout: n == 0,
+        }
+    }
+
+    /// Creates a window of `w` x `h` content pixels. `x`/`y` < 0 let the
+    /// server place it.
+    pub fn create_window(
+        &mut self,
+        title: &str,
+        x: i32,
+        y: i32,
+        w: u32,
+        h: u32,
+        flags: u32,
+    ) -> SysResult<Window> {
+        let id = self.next_id;
+        self.next_id += 1;
+        let shm = SharedMem::create((w.max(1) * h.max(1) * 4) as usize)?;
+        send(
+            &self.sock,
+            &Msg::CreateWindow {
+                id,
+                x,
+                y,
+                w,
+                h,
+                flags,
+                title: String::from(title),
+            },
+            Some(shm.file.fd()),
+        )?;
+        Ok(Window {
+            id,
+            width: w,
+            height: h,
+            shm,
+            sock: self.sock.clone(),
+        })
+    }
+}
+
+/// A window: content pixels in shared memory.
+pub struct Window {
+    pub id: u32,
+    pub width: u32,
+    pub height: u32,
+    shm: SharedMem,
+    sock: Rc<UnixStream>,
+}
+
+impl Window {
+    pub fn canvas(&mut self) -> Canvas<'_> {
+        let (w, h) = (self.width, self.height);
+        Canvas::new(&mut self.shm.pixels()[..(w * h) as usize], w, h, w)
+    }
+
+    pub fn bounds(&self) -> Rect {
+        Rect::new(0, 0, self.width as i32, self.height as i32)
+    }
+
+    /// Tells the server that `rects` changed.
+    pub fn present(&self, rects: &[Rect]) {
+        let rects = rects
+            .iter()
+            .filter(|r| !r.is_empty())
+            .map(|r| wsproto::WRect {
+                x: r.x,
+                y: r.y,
+                w: r.w as u32,
+                h: r.h as u32,
+            })
+            .collect();
+        let _ = send(&self.sock, &Msg::Damage { id: self.id, rects }, None);
+    }
+
+    pub fn present_all(&self) {
+        self.present(&[self.bounds()]);
+    }
+
+    /// New size (after a `Configure`): reallocates the pixels. The caller
+    /// redraws and presents.
+    pub fn resize(&mut self, w: u32, h: u32) -> SysResult<()> {
+        let (w, h) = (w.clamp(1, 4096), h.clamp(1, 4096));
+        let shm = SharedMem::create((w * h * 4) as usize)?;
+        send(
+            &self.sock,
+            &Msg::SetBuffer { id: self.id, w, h },
+            Some(shm.file.fd()),
+        )?;
+        self.shm = shm;
+        self.width = w;
+        self.height = h;
+        Ok(())
+    }
+
+    pub fn set_title(&self, title: &str) {
+        let _ = send(
+            &self.sock,
+            &Msg::SetTitle {
+                id: self.id,
+                title: String::from(title),
+            },
+            None,
+        );
+    }
+
+    pub fn move_to(&self, x: i32, y: i32) {
+        let _ = send(&self.sock, &Msg::MoveWindow { id: self.id, x, y }, None);
+    }
+}
+
+impl Drop for Window {
+    fn drop(&mut self) {
+        let _ = send(&self.sock, &Msg::DestroyWindow { id: self.id }, None);
+    }
+}
+
+/// Starts a program in the background (detached from our process group).
+pub fn spawn(path: &str, args: &[&str]) -> SysResult<u32> {
+    let pid = sys::fork()?;
+    if pid == 0 {
+        let _ = sys::setsid();
+        let mut argv: Vec<&str> = Vec::new();
+        argv.push(path);
+        argv.extend_from_slice(args);
+        let _ = ulib::process::exec(path, &argv);
+        sys::exit(127);
+    }
+    Ok(pid)
+}
+
+/// Reaps finished children without blocking.
+pub fn reap_children() {
+    while let Ok((pid, _)) = sys::wait4(-1, abi::wait::WNOHANG) {
+        if pid == 0 {
+            break;
+        }
+    }
+}
+
+/// Milliseconds since boot.
+pub fn now_ms() -> u64 {
+    ulib::time::uptime_ms()
+}

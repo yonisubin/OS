@@ -42,6 +42,7 @@ dependencies = [
  "abi",
  "gfx",
  "ulib",
+ "wsproto",
 ]
 
 [[package]]
@@ -100,6 +101,10 @@ version = "0.1.0"
 dependencies = [
  "abi",
 ]
+
+[[package]]
+name = "wsproto"
+version = "0.1.0"
 
 [[package]]
 name = "xtask"
