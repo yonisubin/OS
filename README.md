@@ -122,6 +122,8 @@ ifconfig; ip route         # network: eth0 is 10.0.2.15 on QEMU
 ping -c 3 gateway          # QEMU's gateway (ping 127.0.0.1 works everywhere)
 host example.com           # DNS (eth0 is configured by dhcpc at boot)
 nc -l 7000 & echo hi | nc localhost 7000   # TCP; also telnet, netstat, ss
+httpd -p 8080; curl localhost:8080/        # web server and client (also wget)
+wget http://example.com/   # on QEMU: real internet (plain HTTP)
 cd /tmp; echo 'fn main() { println!("{}", 6 * 7); }' > a.rs; rxc a.rs && ./a
 poweroff
 ```

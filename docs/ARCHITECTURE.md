@@ -289,6 +289,28 @@ Tests:
   - `netstat`, also installed as `ss`: TCP, UDP and Unix sockets (`-t`, `-u`, `-x`, `-l`, `-a`), the routing table (`-r`) and interface counters (`-i`).
 - **Tests:** scenario `14-tcp.txt` runs on both machines over loopback. It covers a one-way transfer, a two-way exchange, 100 KB compared with `cmp`, `netstat`/`ss` showing a listener, `nc -z` for open and closed ports, a UDP exchange and `telnet`.
 
+## N5: network applications
+
+- **`apps::http`** is a small HTTP/1.1 client shared by `wget` and `curl`.
+  - It parses URLs, sends requests (with a body for POST), and reads chunked, length-delimited and read-until-close bodies.
+  - It follows redirects, discarding each redirect's own body.
+  - Proxies come from `http_proxy`/`https_proxy`/`no_proxy`. A proxy is sent the absolute URL.
+  - Rux32 has no TLS, so `https://` URLs work only through a proxy; otherwise a clear error says so.
+- **Commands:**
+  - `wget` saves to a file (`-O`, `-O -`) and supports `--post-data`, `--header`, `-S` and `-T`.
+  - `curl` writes to standard output and supports `-o`, `-O`, `-i`, `-I`, `-L`, `-f` (exit 22), `-d` (also `@file`), `-H`, `-X`, `-v`, `-s`, `-S` and `-m`.
+  - `httpd` is a static server: it serves `/var/www` on port 80 by default, answers directories with `index.html` or a listing, sets content types by extension, refuses `..`, and forks one process per connection. It detaches unless given `-f`.
+  - `tftp` gets and puts files (RFC 1350, octet mode, retries).
+  - `ntpdate` is an SNTP client: it measures offset and delay and steps the clock (`-q` only reports).
+- **Kernel:** binding a port below 1024 now needs root.
+- **Test fixtures (`xtask/src/hostnet.rs`):**
+  - Scenario runs start a host HTTP server, which the guest reaches as `10.0.2.2:PORT` (`{{HTTP}}` in scenario lines). It serves a text file, 300 kB of data checked by SHA-256, a redirect, a chunked response and an echo of POST requests, and it also accepts proxy-style absolute URLs.
+  - QEMU's built-in TFTP server is given a directory to serve.
+  - A free host port is forwarded to guest port 8080. The new scenario directive `?get PATH TEXT` fetches from it on the host, which checks the guest's `httpd` from outside.
+- **Tests:** scenario `15-http.txt`.
+  - On both machines, over loopback: `httpd` with `wget`/`curl` (files, directory listings, HEAD, 404 with `-f`, the directory redirect) and the root-only ports.
+  - On QEMU: downloads from the host, checksummed; the redirect, chunked, POST and proxy cases; a TFTP download; and the host fetching from the guest's `httpd`.
+
 ## Source map
 
 | Path | Purpose |

@@ -255,6 +255,10 @@ impl InetSocket {
         let SockAddr::Inet(ip, port) = addr else {
             return Err(Errno::EAFNOSUPPORT);
         };
+        // Ports below 1024 are reserved for root.
+        if port != 0 && port < 1024 && crate::proc::current().inner.lock().euid != 0 {
+            return Err(Errno::EACCES);
+        }
         let mut st = self.st.lock();
         match self.proto {
             P_UDP => {
