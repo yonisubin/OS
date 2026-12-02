@@ -134,6 +134,7 @@ pub fn main() -> i32 {
             flags::DECORATED | flags::RESIZABLE,
         )
         .unwrap();
+    gui::apps::set_window_icon(&win, gui::apps::Icon::Life);
     let mut life = Life::new(cols, rows);
     life.draw(&mut win);
     let mut painting: Option<bool> = None;

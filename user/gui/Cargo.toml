@@ -12,3 +12,4 @@ abi = { path = "../../crates/abi" }
 gfx = { path = "../../crates/gfx" }
 wsproto = { path = "../../crates/wsproto" }
 vt = { path = "../../crates/vt" }
+ui = { path = "../../crates/ui" }

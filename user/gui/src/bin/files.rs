@@ -183,6 +183,7 @@ pub fn main() -> i32 {
             flags::DECORATED | flags::RESIZABLE,
         )
         .unwrap();
+    gui::apps::set_window_icon(&win, gui::apps::Icon::Files);
     let start = env::args()
         .get(1)
         .cloned()

@@ -1,5 +1,7 @@
 # Rux32 desktop, phase 2: everything a complete OS GUI still needs
 
+**Progress:** G8 is done (protocol v2, `crates/ui`, `gui::uiwin`, `gui::dialogs`, the widget gallery; About and Image Viewer use the new toolkit).
+
 ## Context
 
 G1–G7 are done and merged into the default branch `ccr-c804ea19-78dau7`. The pieces are:

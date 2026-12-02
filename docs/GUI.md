@@ -35,6 +35,7 @@ The design and milestones (G1–G7) are in [GUI_PLAN.md](GUI_PLAN.md); what come
 | `imgview` | Shows PPM, PGM and BMP images scaled to fit. Try `/usr/share/images/hills.ppm`. |
 | `life` | Conway's Game of Life. Click cells to toggle them. Space pauses, N steps, R randomizes, C clears. |
 | `about` | System information. |
+| `gallery` | Widget gallery: every control of the `ui` toolkit, menus, tabs, lists, a table, a text editor and modal dialogs (Ctrl+D). |
 | `fbtest`, `guitest` | Device test pattern and input event dump; tests of the kernel features the GUI uses. |
 
 ## Architecture
@@ -106,8 +107,14 @@ The block device is slot 0 and the network card slot 1. QEMU fills virtio slots 
 
 | Direction | Messages |
 |---|---|
-| client → server | `Hello`, `CreateWindow{id,x,y,w,h,flags,title}`, `SetBuffer{id,w,h}`, `Damage{id,rects}`, `SetTitle`, `DestroyWindow`, `MoveWindow`, panel only: `Activate{wid}`, `Minimize{wid}` |
-| server → client | `Welcome{width,height}`, `Created{id,wid}`, `Configure{id,w,h}` (resize request), `Key{code,state,modifiers,ch}`, `Pointer{kind,x,y,button,buttons,wheel}`, `Focus`, `CloseRequest`, panel only: `WindowList`, `Hotkey` |
+| client → server | `Hello{version}`, `CreateWindow{id,x,y,w,h,flags,title,parent}`, `SetBuffer{id,w,h}`, `Damage{id,rects}`, `SetTitle`, `DestroyWindow`, `MoveWindow`, `SetCursor{id,shape}`, `SetSizeLimits{id,min_w,min_h,max_w,max_h}`, `SetIcon{id,size,pixels}`, panel only: `Activate{wid}`, `Minimize{wid}` |
+| server → client | `Welcome{width,height,version,scale}`, `Created{id,wid}`, `Configure{id,w,h}` (resize request), `FrameDone{id}`, `Key{code,state,modifiers,ch}`, `Pointer{kind,x,y,button,buttons,wheel}`, `Focus`, `CloseRequest`, panel only: `WindowList` (with 16×16 icons), `Hotkey` |
+
+**Version 2** (G8) added:
+- **Frame pacing:** wsd answers each `Damage` with `FrameDone` once it is on screen. Toolkit windows draw the next frame only then, so they never draw faster than the screen.
+- **Dialogs:** `parent` names the owner window (a client id). Dialogs open centred on their owner, stay above it and are not listed in the panel.
+- **Pointer shapes:** arrow, I-beam, hand, resize (horizontal, vertical, diagonal), busy, move and crosshair (`wsproto::cursor`, images in `gui::cursor`). wsd shows the window's shape over its content and resize or move shapes over frames and during drags.
+- **Size limits** for user resizing and maximizing, and **window icons** (ARGB, up to 32×32), shown in the panel.
 
 **Window flags:**
 - `DECORATED`: server-drawn title bar and border.
@@ -115,6 +122,7 @@ The block device is slot 0 and the network card slot 1. QEMU fills virtio slots 
 - `PANEL`: always on top. It gets the window list and hotkeys.
 - `BACKGROUND`: always at the bottom.
 - `POPUP`: undecorated and on top. The server sends it `Focus(false)` when you click elsewhere.
+- `MODAL`: with a `parent`, blocks the owner. Clicking the owner raises it and focuses the dialog instead.
 
 Pointer coordinates are relative to the window's content area. Key events carry the Linux key code and the character it produces (US layout, `wsproto::keymap`).
 
@@ -135,9 +143,19 @@ Pointer coordinates are relative to the window's content area. Key events carry 
   - damage lists;
   - PPM, PGM and BMP decoding;
   - antialiased bitmap fonts. `MONO` is 8×16; `SANS`, `SANS_BOLD` and `SANS_LARGE` are proportional. They are generated from the DejaVu fonts by `crates/gfx/fontgen.py`.
+- **`ui`** (`crates/ui`, G8): the widget toolkit. It has no system dependencies, so all of it is tested on the host.
+  - **Tree:** a `Ui` owns a tree of `Node`s (id, rectangle, widget, stretch, visibility, tooltip). Programs find widgets by id (`get`, `get_mut`) and react to `Action`s (`Clicked`, `Toggled`, `Changed`, `Submitted`, `Selected`, `Activated`, `Command`, `ContextMenu`, …).
+  - **Layout:** `Flex` rows and columns (spacing, padding, stretch), `Grid`, `ScrollArea`, `Splitter`, `Stack`. The tree is laid out again when the window or a widget's size changes.
+  - **Events:** focus chain (Tab, Shift+Tab), per-window shortcuts, hover and pressed states, pointer capture, double and triple clicks, tooltips.
+  - **Painting:** only widgets that changed are repainted, and only their rectangles are presented.
+  - **Widgets:** Label, Button (primary, flat, icon, toggle), CheckBox, RadioGroup, Switch, Slider, SpinBox, ProgressBar, ComboBox, TextField (placeholder, password), TextArea (line numbers, highlighting), ListView, TreeView, TableView (sortable), Tabs, MenuBar, context menus, toolbars, StatusBar, Separator, GroupBox, ImageView, DrawArea.
+  - **Text editing** (`ui::text::TextBuf`, shared by TextField and TextArea): selection with the mouse, Shift+arrows, words and lines; undo and redo; Ctrl+arrows; Home/End; insert and overwrite. Ctrl+C/X/V copy within the program until the system clipboard (G9).
+  - **Themes:** light, dark and high contrast (`ui::Theme`).
 - **`gui`:**
-  - `Display` (connection, event waiting with extra descriptors), `Window` (shared-memory pixels, `present`, `resize`);
-  - widgets: `Button`, `TextField`, `ListView` with a scroll bar, `Menu`;
+  - `Display` (connection, event waiting with extra descriptors), `Window` (shared-memory pixels, `present`, `resize`, cursor, size limits, icon);
+  - `UiWindow` (`gui::uiwin`): a window showing a `ui` tree. It converts server events, follows resizes and paces frames;
+  - `gui::dialogs`: modal message and input dialogs;
+  - older hand-drawn widgets (`Button`, `TextField`, `ListView`, `Menu`), used by the apps not yet ported;
   - the theme, the application list and its icons.
 - **`vt`:** the terminal model used by `term`, tested on the host.
 
@@ -150,11 +168,12 @@ Pointer coordinates are relative to the window's content area. Key events carry 
 
 ## Tests
 
-- **Host:** `cargo test -p rux-emu-core -p gfx -p wsproto -p vt`.
+- **Host:** `cargo test -p rux-emu-core -p gfx -p wsproto -p vt -p ui`.
   - Device-level virtqueue tests of the GPU and input devices.
   - Drawing, fonts and images.
   - Protocol round trips.
   - Terminal emulation.
+  - Toolkit layout, event dispatch, focus, text editing, lists, menus and painting, off screen.
 - **`guitest`** (in the guest) checks:
   - shared memory across `fork`;
   - memfds;
@@ -166,5 +185,6 @@ Pointer coordinates are relative to the window's content area. Key events carry 
   - runs `guitest`;
   - types a command into the GUI terminal and checks its effect from the serial console;
   - opens About from the panel menu with the mouse;
+  - starts the widget gallery, types into a text field and answers a modal dialog from the keyboard;
   - checks the final screenshot for the panel, a terminal and the About window.
 - **The browser test** (`cargo xtask web test`) checks that the page switches to the desktop, and that the Screen and Terminal views both work.

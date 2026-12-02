@@ -363,6 +363,7 @@ pub fn main() -> i32 {
             flags::DECORATED | flags::RESIZABLE,
         )
         .unwrap();
+    gui::apps::set_window_icon(&win, gui::apps::Icon::Editor);
     let mut e = Editor {
         win,
         lines: vec![String::new()],

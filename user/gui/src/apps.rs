@@ -18,6 +18,7 @@ pub enum Icon {
     Viewer,
     Life,
     About,
+    Gallery,
 }
 
 pub const APPS: &[App] = &[
@@ -50,6 +51,11 @@ pub const APPS: &[App] = &[
         name: "Life",
         path: "/bin/life",
         icon: Icon::Life,
+    },
+    App {
+        name: "Widget Gallery",
+        path: "/bin/gallery",
+        icon: Icon::Gallery,
     },
     App {
         name: "About Rux32",
@@ -167,5 +173,59 @@ pub fn draw_icon(c: &mut Canvas, icon: Icon, r: Rect) {
             c.fill_round_rect(r, s / 2, rgb(0x25, 0x63, 0xeb));
             c.text_centered(SANS_BOLD, r, "i", rgb(0xff, 0xff, 0xff));
         }
+        Icon::Gallery => {
+            c.fill_round_rect(r, rad, rgb(0x6d, 0x28, 0xd9));
+            // A switch, a slider and a button.
+            let white = rgb(0xff, 0xff, 0xff);
+            c.fill_round_rect(
+                Rect::new(r.x + u(8), r.y + u(9), u(18), u(10)),
+                u(5),
+                rgb(0x34, 0xd3, 0x99),
+            );
+            c.fill_round_rect(Rect::new(r.x + u(17), r.y + u(10), u(8), u(8)), u(4), white);
+            c.fill_rect(
+                Rect::new(r.x + u(8), r.y + u(25), u(32), u(2).max(1)),
+                rgb(0xc4, 0xb5, 0xfd),
+            );
+            c.fill_round_rect(Rect::new(r.x + u(24), r.y + u(22), u(8), u(8)), u(4), white);
+            c.fill_round_rect(
+                Rect::new(r.x + u(8), r.y + u(33), u(32), u(9)),
+                u(3),
+                rgb(0xa7, 0x8b, 0xfa),
+            );
+        }
     }
+}
+
+/// An icon as an ARGB image of `size`² pixels (window icons, image views).
+pub fn icon_surface(icon: Icon, size: u32) -> gfx::Surface {
+    // Drawing on black and on white gives each pixel's coverage: a pixel
+    // covered with alpha `a` differs by `255 - a` between the two.
+    let r = Rect::new(0, 0, size as i32, size as i32);
+    let mut black = gfx::Surface::new(size, size, 0);
+    draw_icon(&mut black.canvas(), icon, r);
+    let mut white = gfx::Surface::new(size, size, 0x00ff_ffff);
+    draw_icon(&mut white.canvas(), icon, r);
+    for (b, w) in black.pixels.iter_mut().zip(&white.pixels) {
+        let ch = |c: u32, sh: u32| (c >> sh) & 0xff;
+        let diff = (0..3)
+            .map(|i| ch(*w, i * 8) - ch(*b, i * 8).min(ch(*w, i * 8)))
+            .max()
+            .unwrap_or(0);
+        let a = 255 - diff.min(255);
+        if a == 0 {
+            *b = 0;
+            continue;
+        }
+        // Un-premultiply the colour drawn over black.
+        let un = |sh: u32| (ch(*b, sh) * 255 / a).min(255);
+        *b = a << 24 | un(16) << 16 | un(8) << 8 | un(0);
+    }
+    black
+}
+
+/// Sets a window's icon to one of the application icons.
+pub fn set_window_icon(w: &crate::Window, icon: Icon) {
+    let s = icon_surface(icon, wsproto::ICON_MAX);
+    w.set_icon(wsproto::ICON_MAX, &s.pixels);
 }

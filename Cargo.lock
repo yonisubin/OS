@@ -43,6 +43,7 @@ version = "0.1.0"
 dependencies = [
  "abi",
  "gfx",
+ "ui",
  "ulib",
  "vt",
  "wsproto",
@@ -107,6 +108,13 @@ dependencies = [
 [[package]]
 name = "textkit"
 version = "0.1.0"
+
+[[package]]
+name = "ui"
+version = "0.1.0"
+dependencies = [
+ "gfx",
+]
 
 [[package]]
 name = "ulib"

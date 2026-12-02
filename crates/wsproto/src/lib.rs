@@ -19,7 +19,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 pub const SOCKET_PATH: &str = "/run/wsd.sock";
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 const HEADER: usize = 8;
 /// Largest payload accepted (protects against garbage).
 pub const MAX_PAYLOAD: usize = 64 * 1024;
@@ -37,7 +37,28 @@ pub mod flags {
     pub const BACKGROUND: u32 = 8;
     /// Pop-up (menus): undecorated, on top, closed when focus moves away.
     pub const POPUP: u32 = 16;
+    /// With a parent: the parent gets no input while this window exists.
+    pub const MODAL: u32 = 32;
 }
+
+/// Pointer shapes for `SetCursor`.
+pub mod cursor {
+    pub const ARROW: u8 = 0;
+    pub const IBEAM: u8 = 1;
+    pub const HAND: u8 = 2;
+    pub const RESIZE_H: u8 = 3;
+    pub const RESIZE_V: u8 = 4;
+    pub const RESIZE_DIAG: u8 = 5;
+    pub const BUSY: u8 = 6;
+    pub const MOVE: u8 = 7;
+    pub const CROSSHAIR: u8 = 8;
+    pub const COUNT: u8 = 9;
+}
+
+/// Window icons are square, at most this many pixels across.
+pub const ICON_MAX: u32 = 32;
+/// Icons in `WindowList` are scaled to this size.
+pub const LIST_ICON: u32 = 16;
 
 /// Modifier bits in key and pointer events.
 pub mod modifiers {
@@ -78,6 +99,8 @@ pub struct WindowInfo {
     pub title: String,
     pub focused: bool,
     pub minimized: bool,
+    /// `LIST_ICON`² pixels (`0xAARRGGBB`), or empty.
+    pub icon: Vec<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -96,6 +119,8 @@ pub enum Msg {
         h: u32,
         flags: u32,
         title: String,
+        /// The client's id of the parent window (dialogs), or 0.
+        parent: u32,
     },
     /// New pixels for a window after a resize; a memfd follows.
     SetBuffer {
@@ -130,10 +155,38 @@ pub enum Msg {
         y: i32,
     },
 
+    /// The pointer shape over the window (`cursor::*`).
+    SetCursor {
+        id: u32,
+        shape: u8,
+    },
+    /// Smallest and largest content size for user resizing (0 = no limit).
+    SetSizeLimits {
+        id: u32,
+        min_w: u32,
+        min_h: u32,
+        max_w: u32,
+        max_h: u32,
+    },
+    /// Window icon: `size`² pixels, `0xAARRGGBB` (size ≤ `ICON_MAX`).
+    SetIcon {
+        id: u32,
+        size: u32,
+        pixels: Vec<u32>,
+    },
+
     // ---- server -> client ----
     Welcome {
         width: u32,
         height: u32,
+        /// Protocol version the server speaks.
+        version: u32,
+        /// UI scale factor (1 = normal).
+        scale: u32,
+    },
+    /// The damage sent for window `id` is on screen: draw the next frame.
+    FrameDone {
+        id: u32,
     },
     /// Window `id` was created with server id `wid`.
     Created {
@@ -285,6 +338,7 @@ pub fn encode(m: &Msg) -> Vec<u8> {
             h,
             flags,
             title,
+            parent,
         } => {
             w.u32(*id);
             w.i32(*x);
@@ -293,7 +347,34 @@ pub fn encode(m: &Msg) -> Vec<u8> {
             w.u32(*h);
             w.u32(*flags);
             w.str(title);
+            w.u32(*parent);
             2
+        }
+        Msg::SetCursor { id, shape } => {
+            w.u32(*id);
+            w.u8(*shape);
+            10
+        }
+        Msg::SetSizeLimits {
+            id,
+            min_w,
+            min_h,
+            max_w,
+            max_h,
+        } => {
+            for v in [*id, *min_w, *min_h, *max_w, *max_h] {
+                w.u32(v);
+            }
+            11
+        }
+        Msg::SetIcon { id, size, pixels } => {
+            w.u32(*id);
+            let n = (*size).min(ICON_MAX);
+            w.u32(n);
+            for i in 0..(n * n) as usize {
+                w.u32(pixels.get(i).copied().unwrap_or(0));
+            }
+            12
         }
         Msg::SetBuffer { id, w: ww, h } => {
             w.u32(*id);
@@ -332,10 +413,21 @@ pub fn encode(m: &Msg) -> Vec<u8> {
             w.i32(*y);
             9
         }
-        Msg::Welcome { width, height } => {
+        Msg::Welcome {
+            width,
+            height,
+            version,
+            scale,
+        } => {
             w.u32(*width);
             w.u32(*height);
+            w.u32(*version);
+            w.u32(*scale);
             100
+        }
+        Msg::FrameDone { id } => {
+            w.u32(*id);
+            109
         }
         Msg::Created { id, wid } => {
             w.u32(*id);
@@ -398,6 +490,15 @@ pub fn encode(m: &Msg) -> Vec<u8> {
                 w.str(&i.title);
                 w.u8(i.focused as u8);
                 w.u8(i.minimized as u8);
+                let n = if i.icon.len() == (LIST_ICON * LIST_ICON) as usize {
+                    i.icon.len()
+                } else {
+                    0
+                };
+                w.u32(n as u32);
+                for p in &i.icon[..n] {
+                    w.u32(*p);
+                }
             }
             107
         }
@@ -427,7 +528,31 @@ fn decode_payload(kind: u16, p: &[u8]) -> Result<Msg, Malformed> {
             h: r.u32()?,
             flags: r.u32()?,
             title: r.str()?,
+            parent: r.u32()?,
         },
+        10 => Msg::SetCursor {
+            id: r.u32()?,
+            shape: r.u8()?,
+        },
+        11 => Msg::SetSizeLimits {
+            id: r.u32()?,
+            min_w: r.u32()?,
+            min_h: r.u32()?,
+            max_w: r.u32()?,
+            max_h: r.u32()?,
+        },
+        12 => {
+            let id = r.u32()?;
+            let size = r.u32()?;
+            if size > ICON_MAX {
+                return Err(Malformed);
+            }
+            let pixels = (0..size * size)
+                .map(|_| r.u32())
+                .collect::<Result<_, _>>()?;
+            Msg::SetIcon { id, size, pixels }
+        }
+        109 => Msg::FrameDone { id: r.u32()? },
         3 => Msg::SetBuffer {
             id: r.u32()?,
             w: r.u32()?,
@@ -457,6 +582,8 @@ fn decode_payload(kind: u16, p: &[u8]) -> Result<Msg, Malformed> {
         100 => Msg::Welcome {
             width: r.u32()?,
             height: r.u32()?,
+            version: r.u32()?,
+            scale: r.u32()?,
         },
         101 => Msg::Created {
             id: r.u32()?,
@@ -496,11 +623,21 @@ fn decode_payload(kind: u16, p: &[u8]) -> Result<Msg, Malformed> {
             }
             let mut windows = Vec::new();
             for _ in 0..n {
+                let wid = r.u32()?;
+                let title = r.str()?;
+                let focused = r.bool()?;
+                let minimized = r.bool()?;
+                let n = r.u32()?;
+                if n != 0 && n != LIST_ICON * LIST_ICON {
+                    return Err(Malformed);
+                }
+                let icon = (0..n).map(|_| r.u32()).collect::<Result<_, _>>()?;
                 windows.push(WindowInfo {
-                    wid: r.u32()?,
-                    title: r.str()?,
-                    focused: r.bool()?,
-                    minimized: r.bool()?,
+                    wid,
+                    title,
+                    focused,
+                    minimized,
+                    icon,
                 });
             }
             Msg::WindowList { windows }
@@ -565,7 +702,35 @@ mod tests {
                 h: 200,
                 flags: 3,
                 title: "Terminal".into(),
+                parent: 0,
             },
+            Msg::CreateWindow {
+                id: 2,
+                x: -1,
+                y: -1,
+                w: 30,
+                h: 20,
+                flags: flags::MODAL,
+                title: "Ask".into(),
+                parent: 1,
+            },
+            Msg::SetCursor {
+                id: 1,
+                shape: cursor::IBEAM,
+            },
+            Msg::SetSizeLimits {
+                id: 1,
+                min_w: 100,
+                min_h: 50,
+                max_w: 0,
+                max_h: 0,
+            },
+            Msg::SetIcon {
+                id: 1,
+                size: 2,
+                pixels: vec![1, 2, 3, 4],
+            },
+            Msg::FrameDone { id: 1 },
             Msg::SetBuffer {
                 id: 1,
                 w: 10,
@@ -591,6 +756,8 @@ mod tests {
             Msg::Welcome {
                 width: 800,
                 height: 600,
+                version: 2,
+                scale: 1,
             },
             Msg::Created { id: 1, wid: 99 },
             Msg::Configure {
@@ -621,12 +788,22 @@ mod tests {
             },
             Msg::CloseRequest { id: 1 },
             Msg::WindowList {
-                windows: vec![WindowInfo {
-                    wid: 1,
-                    title: "a".into(),
-                    focused: true,
-                    minimized: false,
-                }],
+                windows: vec![
+                    WindowInfo {
+                        wid: 1,
+                        title: "a".into(),
+                        focused: true,
+                        minimized: false,
+                        icon: vec![],
+                    },
+                    WindowInfo {
+                        wid: 2,
+                        title: "b".into(),
+                        focused: false,
+                        minimized: true,
+                        icon: vec![7; 256],
+                    },
+                ],
             },
             Msg::Hotkey {
                 code: 20,

@@ -170,9 +170,22 @@ impl Desktop {
             } else {
                 rgb(0xf0, 0xf3, 0xf7)
             };
+            let n = wsproto::LIST_ICON as i32;
+            let tx = if win.icon.len() == (n * n) as usize {
+                let img = gfx::Image {
+                    width: n as u32,
+                    height: n as u32,
+                    stride: n as u32,
+                    pixels: &win.icon,
+                };
+                c.blit_alpha(&img, r.x + 8, r.y + (r.h - n) / 2);
+                r.x + 8 + n + 6
+            } else {
+                r.x + 10
+            };
             c.text_clipped(
                 SANS,
-                Rect::new(r.x + 10, r.y, r.w - 16, r.h),
+                Rect::new(tx, r.y, r.right() - 6 - tx, r.h),
                 &win.title,
                 fg,
             );

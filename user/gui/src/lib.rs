@@ -12,7 +12,9 @@ extern crate alloc;
 pub mod apps;
 pub mod conn;
 pub mod cursor;
+pub mod dialogs;
 pub mod theme;
+pub mod uiwin;
 pub mod widgets;
 
 use crate::conn::UnixStream;
@@ -72,7 +74,7 @@ impl Display {
         loop {
             d.fill(true)?;
             while let Some(m) = d.decode() {
-                if let Msg::Welcome { width, height } = m {
+                if let Msg::Welcome { width, height, .. } = m {
                     d.width = width;
                     d.height = height;
                     return Ok(d);
@@ -200,6 +202,23 @@ impl Display {
         h: u32,
         flags: u32,
     ) -> SysResult<Window> {
+        self.create_child(title, x, y, w, h, flags, 0)
+    }
+
+    /// Like `create_window`, for a dialog belonging to window `parent`
+    /// (centred on it and kept above it; with `flags::MODAL` the parent
+    /// gets no input meanwhile).
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_child(
+        &mut self,
+        title: &str,
+        x: i32,
+        y: i32,
+        w: u32,
+        h: u32,
+        flags: u32,
+        parent: u32,
+    ) -> SysResult<Window> {
         let id = self.next_id;
         self.next_id += 1;
         let shm = SharedMem::create((w.max(1) * h.max(1) * 4) as usize)?;
@@ -213,6 +232,7 @@ impl Display {
                 h,
                 flags,
                 title: String::from(title),
+                parent,
             },
             Some(shm.file.fd()),
         )?;
@@ -289,6 +309,33 @@ impl Window {
             },
             None,
         );
+    }
+
+    /// Pointer shape over this window (`wsproto::cursor::*`).
+    pub fn set_cursor(&self, shape: u8) {
+        let _ = send(&self.sock, &Msg::SetCursor { id: self.id, shape }, None);
+    }
+
+    /// Size limits for user resizing (0 = none).
+    pub fn set_size_limits(&self, min_w: u32, min_h: u32, max_w: u32, max_h: u32) {
+        let m = Msg::SetSizeLimits {
+            id: self.id,
+            min_w,
+            min_h,
+            max_w,
+            max_h,
+        };
+        let _ = send(&self.sock, &m, None);
+    }
+
+    /// Icon shown in the panel and the window switcher.
+    pub fn set_icon(&self, size: u32, pixels: &[u32]) {
+        let m = Msg::SetIcon {
+            id: self.id,
+            size,
+            pixels: pixels.to_vec(),
+        };
+        let _ = send(&self.sock, &m, None);
     }
 
     pub fn move_to(&self, x: i32, y: i32) {
