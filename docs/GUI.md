@@ -6,7 +6,7 @@ version. The serial console keeps its shell either way.
 
 ![The Rux32 desktop](screenshot-desktop.png)
 
-The design and milestones (G1–G7) are in [GUI_PLAN.md](GUI_PLAN.md).
+The design and milestones (G1–G7) are in [GUI_PLAN.md](GUI_PLAN.md); what comes next (G8–G21) is in [GUI_ROADMAP.md](GUI_ROADMAP.md).
 
 ## Using it
 
