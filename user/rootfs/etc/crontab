@@ -1,0 +1,7 @@
+# System crontab, run by cron. Times are UTC.
+# MIN HOUR DAY MONTH WEEKDAY USER COMMAND
+SHELL=/bin/sh
+PATH=/bin:/sbin
+
+# Keep the logs small.
+17 3 * * * root logrotate -z /var/log/messages /var/log/cron.log /var/log/httpd.log

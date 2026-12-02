@@ -1,0 +1,41 @@
+# System log, cron, crontab, at and logrotate.
+> service list
+< cron         enabled   running
+< syslogd      enabled   running
+> logger -t mytest -p user.err hello from logger; sleep 1; grep mytest /var/log/messages
+< [err] mytest: hello from logger
+> grep -q ' kernel: ' /var/log/messages && echo kernel-lines-ok
+< kernel-lines-ok
+# Crontabs: checked, listed, per user.
+> echo 'bad line here' | crontab -; echo status=$?
+< crontab not installed
+> printf '* * * * * echo tick >> /tmp/ticks\n' | crontab - && crontab -l
+< * * * * * echo tick >> /tmp/ticks
+> su user -c "echo '*/1 * * * * id -un > /tmp/user-cron' | crontab - && crontab -l"
+< id -un > /tmp/user-cron
+> su user -c 'crontab -u root -l'
+< only root may use -u
+# A one-shot job a minute from now.
+> echo 'echo at-job-ran > /tmp/atout' | at now + 1 minute; atq
+< job 1 at
+< root
+# Run cron with fast minutes (one per second) for a few seconds.
+> service cron stop; cron -s 1 & sleep 4; kill %1; wait
+> [ $(wc -l < /tmp/ticks) -ge 2 ] && echo ticks-ok; cat /tmp/user-cron /tmp/atout; atq | wc -l
+< ticks-ok
+< user
+< at-job-ran
+< 0
+> grep -q 'cron: (root) CMD (echo tick' /var/log/messages && echo cron-logged
+< cron-logged
+> service cron start; crontab -r; crontab -l
+< no crontab for root
+# Size-based rotation with compression.
+> seq 1 20000 > /var/log/big.log; logrotate -z -s 64k -n 2 /var/log/big.log; ls /var/log/big.log*; wc -c < /var/log/big.log
+< /var/log/big.log.1.gz
+< 0
+> zcat /var/log/big.log.1.gz | wc -c
+< 108894
+# head -c stops reading once it has enough (yes never ends).
+> yes abc | head -c 7; echo
+< abc
