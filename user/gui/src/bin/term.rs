@@ -336,6 +336,7 @@ pub fn main() -> i32 {
             return 1;
         }
     };
+    gui::apps::set_window_icon(&win, gui::apps::Icon::Terminal);
     let (master, slave) = match openpty() {
         Ok(p) => p,
         Err(e) => {

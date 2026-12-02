@@ -6,13 +6,13 @@
 
 extern crate alloc;
 
-use gfx::font::SANS;
+use abi::input::key;
 use gfx::{rgb, Rect, Surface};
-use gui::theme::*;
-use gui::{flags, Display, Msg, Window};
+use gui::apps::{set_window_icon, Icon};
+use gui::uiwin::UiWindow;
+use gui::{flags, Display, Msg};
+use ui::{anon, column, node, toolbar, Action, Button, ImageView, StatusBar, Ui};
 use ulib::prelude::*;
-
-const STATUS: i32 = 24;
 
 /// A colourful generated picture for when no file is given.
 fn sample() -> Surface {
@@ -37,40 +37,43 @@ fn sample() -> Surface {
     s
 }
 
-fn draw(win: &mut Window, img: &Surface, label: &str) {
-    let (w, h) = (win.width as i32, win.height as i32);
-    let area = Rect::new(0, 0, w, h - STATUS);
-    let mut c = win.canvas();
-    // Checkerboard behind the picture.
-    for y in (0..area.h).step_by(16) {
-        for x in (0..area.w).step_by(16) {
-            let dark = (x / 16 + y / 16) % 2 == 0;
-            c.fill_rect(
-                Rect::new(x, y, 16, 16),
-                if dark {
-                    rgb(0x2a, 0x2f, 0x37)
-                } else {
-                    rgb(0x33, 0x39, 0x42)
-                },
-            );
-        }
+const FIT: u32 = 1;
+const ACTUAL: u32 = 2;
+const ZOOM_IN: u32 = 3;
+const ZOOM_OUT: u32 = 4;
+const IMAGE: u32 = 10;
+const STATUS: u32 = 11;
+
+const STEPS: [u32; 9] = [10, 25, 50, 75, 100, 150, 200, 300, 400];
+
+/// The zoom actually shown for `zoom` (None = fit) in an area.
+fn shown(zoom: Option<u32>, img: &Surface, area: Rect) -> u32 {
+    zoom.unwrap_or_else(|| {
+        ((area.w * 100 / img.width.max(1) as i32).min(area.h * 100 / img.height.max(1) as i32))
+            .clamp(1, 100) as u32
+    })
+}
+
+fn update_status(ui: &mut Ui, label: &str, w: u32, h: u32) {
+    let (zoom, area) = match ui.node(IMAGE) {
+        Some(n) => (
+            n.widget
+                .as_ref()
+                .as_any()
+                .downcast_ref::<ImageView>()
+                .and_then(|v| v.zoom),
+            n.rect,
+        ),
+        None => return,
+    };
+    let pct = match ui.get::<ImageView>(IMAGE).and_then(|v| v.image.as_ref()) {
+        Some(img) => shown(zoom, img, area),
+        None => 100,
+    };
+    let fit = if zoom.is_none() { " (fit)" } else { "" };
+    if let Some(s) = ui.get_mut::<StatusBar>(STATUS) {
+        s.left = format!("{label}   {w}x{h}   {pct}%{fit}");
     }
-    let (iw, ih) = (img.width as i32, img.height as i32);
-    let scale_num = (area.w * 1000 / iw.max(1))
-        .min(area.h * 1000 / ih.max(1))
-        .min(1000 * 4);
-    let (dw, dh) = (
-        (iw * scale_num / 1000).max(1),
-        (ih * scale_num / 1000).max(1),
-    );
-    let dst = Rect::new((area.w - dw) / 2, (area.h - dh) / 2, dw, dh);
-    c.blit_scaled(&img.view(), dst);
-    let sb = Rect::new(0, h - STATUS, w, STATUS);
-    c.fill_rect(sb, WINDOW_BG);
-    c.fill_rect(Rect::new(0, sb.y, w, 1), BORDER);
-    let text = format!("{label}   {}x{}   {}%", iw, ih, scale_num / 10);
-    c.text_clipped(SANS, Rect::new(8, sb.y, w - 16, sb.h), &text, TEXT_MUTED);
-    win.present_all();
 }
 
 #[no_mangle]
@@ -93,34 +96,89 @@ pub fn main() -> i32 {
         },
         None => (sample(), String::from("sample picture")),
     };
+    let (iw, ih) = (img.width, img.height);
+    let mut view = ImageView::new(Some(img));
+    view.background = Some(rgb(0x2a, 0x2f, 0x37));
+    let root = column([
+        anon(toolbar(vec![
+            node(FIT, Button::new("Fit").flat().command(FIT)).tip("Fit to window (F)"),
+            node(ACTUAL, Button::new("100%").flat().command(ACTUAL)).tip("Actual size (1)"),
+            node(ZOOM_OUT, Button::new("−").flat().command(ZOOM_OUT)).tip("Zoom out (-)"),
+            node(ZOOM_IN, Button::new("+").flat().command(ZOOM_IN)).tip("Zoom in (+)"),
+        ])),
+        node(IMAGE, view).stretch(1),
+        node(STATUS, StatusBar::new("")),
+    ]);
+    let mut ui = Ui::new(anon(root));
+    ui.add_shortcut(33, 0, FIT); // F
+    ui.add_shortcut(key::N1, 0, ACTUAL);
+    ui.add_shortcut(key::EQUAL, 0, ZOOM_IN);
+    ui.add_shortcut(key::EQUAL, ui::mods::SHIFT, ZOOM_IN);
+    ui.add_shortcut(key::MINUS, 0, ZOOM_OUT);
     let maxw = d.width - 80;
     let maxh = d.height - 140;
-    let w = img.width.clamp(240, maxw);
-    let h = (img.height + STATUS as u32).clamp(160, maxh);
+    let w = iw.clamp(280, maxw);
+    let h = (ih + 64).clamp(180, maxh);
     let title = format!("{} — Image Viewer", label);
-    let mut win = d
-        .create_window(&title, -1, -1, w, h, flags::DECORATED | flags::RESIZABLE)
-        .unwrap();
-    draw(&mut win, &img, &label);
+    let Ok(mut win) = UiWindow::new(
+        &mut d,
+        &title,
+        w,
+        h,
+        flags::DECORATED | flags::RESIZABLE,
+        ui,
+    ) else {
+        return 1;
+    };
+    set_window_icon(&win.win, Icon::Viewer);
+    win.win.set_size_limits(240, 160, 0, 0);
+    update_status(&mut win.ui, &label, iw, ih);
+    let mut last = (0, 0);
     loop {
-        d.wait(&[], -1);
+        // Keep the status line in step with the window size.
+        let size = (win.win.width, win.win.height);
+        if size != last {
+            last = size;
+            update_status(&mut win.ui, &label, iw, ih);
+        }
+        win.render();
+        d.wait(&[], win.timeout());
         if d.closed() {
             return 0;
         }
         while let Some(m) = d.next_event() {
-            match m {
-                Msg::CloseRequest { .. } => return 0,
-                Msg::Key {
-                    code: abi::input::key::ESC,
-                    state: 1,
-                    ..
-                } => return 0,
-                Msg::Configure { w, h, .. } => {
-                    let _ = win.resize(w, h);
-                    draw(&mut win, &img, &label);
-                }
-                _ => {}
+            if let Msg::Key {
+                code: key::ESC,
+                state: 1,
+                ..
+            } = m
+            {
+                return 0;
             }
+            win.handle(&m);
+        }
+        win.tick();
+        if win.close_requested {
+            return 0;
+        }
+        for a in win.take_actions() {
+            let cmd = match a {
+                Action::Clicked(c) | Action::Command(c) => c,
+                _ => continue,
+            };
+            let area = win.ui.node(IMAGE).map_or(Rect::new(0, 0, 1, 1), |n| n.rect);
+            let Some(v) = win.ui.get_mut::<ImageView>(IMAGE) else {
+                continue;
+            };
+            let cur = v.image.as_ref().map_or(100, |i| shown(v.zoom, i, area));
+            v.zoom = match cmd {
+                FIT => None,
+                ACTUAL => Some(100),
+                ZOOM_IN => Some(STEPS.iter().copied().find(|&z| z > cur).unwrap_or(400)),
+                ZOOM_OUT => Some(STEPS.iter().rev().copied().find(|&z| z < cur).unwrap_or(10)),
+                _ => v.zoom,
+            };
+            update_status(&mut win.ui, &label, iw, ih);
         }
     }
 }

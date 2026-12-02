@@ -61,6 +61,17 @@ struct Win {
     minimized: bool,
     /// Geometry before maximizing.
     restore: Option<Rect>,
+    /// Owner window of a dialog (kept above it).
+    parent: Option<u32>,
+    /// Smallest and largest content size (0 = no limit).
+    min: (u32, u32),
+    max: (u32, u32),
+    /// Pointer shape over the content.
+    cursor: u8,
+    /// `LIST_ICON`² pixels or empty.
+    icon: Vec<u32>,
+    /// Damage was composited but `FrameDone` not sent yet.
+    frame_owed: bool,
 }
 
 impl Win {
@@ -118,6 +129,62 @@ impl Win {
     fn resizable(&self) -> bool {
         self.flags & flags::RESIZABLE != 0
     }
+
+    fn modal(&self) -> bool {
+        self.flags & flags::MODAL != 0
+    }
+
+    /// Clamps a content size to the window's limits.
+    fn clamp_size(&self, w: i32, h: i32) -> (i32, i32) {
+        let lim = |v: i32, lo: u32, hi: u32| {
+            let v = v.max(lo.max(1) as i32);
+            if hi > 0 {
+                v.min(hi as i32)
+            } else {
+                v
+            }
+        };
+        (
+            lim(w, self.min.0.max(120), self.max.0),
+            lim(h, self.min.1.max(60), self.max.1),
+        )
+    }
+}
+
+/// Scales an ARGB icon to `LIST_ICON`² (nearest neighbour).
+fn scale_icon(size: u32, pixels: &[u32]) -> Vec<u32> {
+    let n = wsproto::LIST_ICON;
+    if size == 0 || pixels.len() < (size * size) as usize {
+        return Vec::new();
+    }
+    // Box filter: average each block of source pixels (alpha-weighted).
+    let mut out = Vec::with_capacity((n * n) as usize);
+    for y in 0..n {
+        for x in 0..n {
+            let (x0, x1) = (x * size / n, ((x + 1) * size / n).max(x * size / n + 1));
+            let (y0, y1) = (y * size / n, ((y + 1) * size / n).max(y * size / n + 1));
+            let mut acc = [0u32; 4];
+            for sy in y0..y1.min(size) {
+                for sx in x0..x1.min(size) {
+                    let p = pixels[(sy * size + sx) as usize];
+                    let a = p >> 24;
+                    acc[0] += a;
+                    acc[1] += (p >> 16 & 0xff) * a;
+                    acc[2] += (p >> 8 & 0xff) * a;
+                    acc[3] += (p & 0xff) * a;
+                }
+            }
+            let cnt = ((x1 - x0) * (y1 - y0)).max(1);
+            let a = acc[0] / cnt;
+            let ch = |v: u32| v.checked_div(acc[0]).unwrap_or(0);
+            out.push(if a == 0 {
+                0
+            } else {
+                (a << 24) | (ch(acc[1]) << 16) | (ch(acc[2]) << 8) | ch(acc[3])
+            });
+        }
+    }
+    out
 }
 
 #[derive(Clone, Copy)]
@@ -165,6 +232,8 @@ struct Server {
     list_dirty: bool,
     title_clicks: gui::widgets::ClickTracker,
     cascade: i32,
+    /// Hardware cursor shape currently shown.
+    cursor_shape: u8,
 }
 
 fn mods_now(s: &Server) -> u8 {
@@ -279,6 +348,27 @@ impl Server {
         self.wins.insert(pos, w);
         self.damage_win(wid);
         self.list_dirty = true;
+        // Dialogs stay above their owner.
+        let kids: Vec<u32> = self
+            .wins
+            .iter()
+            .filter(|c| c.parent == Some(wid))
+            .map(|c| c.wid)
+            .collect();
+        for k in kids {
+            self.raise(k);
+        }
+    }
+
+    /// The modal dialog that blocks `wid`, if any (searching nested dialogs).
+    fn modal_child(&self, wid: u32) -> Option<u32> {
+        let kid = self
+            .wins
+            .iter()
+            .rev()
+            .find(|c| c.parent == Some(wid) && c.modal() && !c.minimized)?
+            .wid;
+        Some(self.modal_child(kid).unwrap_or(kid))
     }
 
     fn activate(&mut self, wid: u32) {
@@ -292,7 +382,8 @@ impl Server {
                 .iter()
                 .any(|w| w.wid == wid && w.flags & (flags::PANEL | flags::BACKGROUND) != 0)
             {
-                self.set_focus(Some(wid));
+                let f = self.modal_child(wid).unwrap_or(wid);
+                self.set_focus(Some(f));
             }
         }
     }
@@ -322,7 +413,7 @@ impl Server {
     fn toggle_maximize(&mut self, wid: u32) {
         let area = self.work_area();
         let Some(i) = self.index(wid) else { return };
-        if !self.wins[i].resizable() {
+        if !self.wins[i].resizable() || self.wins[i].max != (0, 0) {
             return;
         }
         let target = match self.wins[i].restore.take() {
@@ -393,12 +484,14 @@ impl Server {
         let windows: Vec<WindowInfo> = self
             .wins
             .iter()
-            .filter(|w| !w.special())
+            .filter(|w| !w.special() && w.parent.is_none())
             .map(|w| WindowInfo {
                 wid: w.wid,
                 title: w.title.clone(),
-                focused: self.focus == Some(w.wid),
+                focused: self.focus == Some(w.wid)
+                    || self.focus.is_some_and(|f| self.root_of(f) == w.wid),
                 minimized: w.minimized,
+                icon: w.icon.clone(),
             })
             .collect();
         let panels: Vec<usize> = self
@@ -415,6 +508,58 @@ impl Server {
                     windows: windows.clone(),
                 },
             );
+        }
+    }
+
+    /// The top-level owner of a window.
+    fn root_of(&self, mut wid: u32) -> u32 {
+        for _ in 0..8 {
+            match self.win(wid).and_then(|w| w.parent) {
+                Some(p) => wid = p,
+                None => break,
+            }
+        }
+        wid
+    }
+
+    /// Sends `FrameDone` for windows whose damage is now on screen.
+    fn frames_done(&mut self) {
+        let owed: Vec<(usize, u32)> = self
+            .wins
+            .iter_mut()
+            .filter(|w| w.frame_owed)
+            .map(|w| {
+                w.frame_owed = false;
+                (w.client, w.cid)
+            })
+            .collect();
+        for (ci, id) in owed {
+            self.send(ci, &Msg::FrameDone { id });
+        }
+    }
+
+    /// Shows the pointer shape for what is under it.
+    fn update_cursor(&mut self, under: Option<(u32, Part)>) {
+        use wsproto::cursor as cur;
+        let shape = match (&self.drag, under) {
+            (Some(d), _) => match d.kind {
+                DragKind::Move => cur::MOVE,
+                DragKind::Resize => cur::RESIZE_DIAG,
+            },
+            _ if self.grab.is_some() => self
+                .grab
+                .and_then(|g| self.win(g))
+                .map_or(cur::ARROW, |w| w.cursor),
+            (None, Some((wid, Part::Content))) => self.win(wid).map_or(cur::ARROW, |w| w.cursor),
+            (None, Some((_, Part::Resize))) => cur::RESIZE_DIAG,
+            _ => cur::ARROW,
+        };
+        if shape != self.cursor_shape {
+            self.cursor_shape = shape;
+            let img = gui::cursor::image(shape);
+            let _ = self
+                .fb
+                .set_cursor(&img.pixels, img.width, img.height, img.hot_x, img.hot_y);
         }
     }
 
@@ -488,12 +633,16 @@ impl Server {
             let old = d.target;
             d.target = match d.kind {
                 DragKind::Move => d.orig.offset(dx, dy),
-                DragKind::Resize => Rect::new(
-                    d.orig.x,
-                    d.orig.y,
-                    (d.orig.w + dx).max(120),
-                    (d.orig.h + dy).max(60),
-                ),
+                DragKind::Resize => {
+                    let (w, h) = self
+                        .wins
+                        .iter()
+                        .find(|w| w.wid == d.wid)
+                        .map_or(((d.orig.w + dx).max(120), (d.orig.h + dy).max(60)), |w| {
+                            w.clamp_size(d.orig.w + dx, d.orig.h + dy)
+                        });
+                    Rect::new(d.orig.x, d.orig.y, w, h)
+                }
             };
             if matches!(d.kind, DragKind::Resize) {
                 let (o, n) = (outline(old), outline(d.target));
@@ -522,6 +671,7 @@ impl Server {
         }
         self.pending_move = false;
         let under = self.hit(self.cx, self.cy);
+        self.update_cursor(under);
         let hot = under.filter(|(_, p)| matches!(p, Part::Close | Part::Maximize | Part::Minimize));
         if hot != self.hot {
             for (wid, _) in [self.hot, hot].into_iter().flatten() {
@@ -559,6 +709,7 @@ impl Server {
                     self.damage.add(outline(d.target));
                     self.reshape(d.wid, d.target);
                 }
+                self.pending_move = true;
                 return;
             }
             if let Some(wid) = self.grab {
@@ -577,6 +728,12 @@ impl Server {
             Some(w) => (w.flags, w.content()),
             None => return,
         };
+        // A window with a modal dialog only gets raised; the dialog gets focus.
+        if let Some(m) = self.modal_child(wid) {
+            self.raise(self.root_of(wid));
+            self.set_focus(Some(m));
+            return;
+        }
         if flags & (flags::PANEL | flags::BACKGROUND) == 0 {
             self.raise(wid);
             self.set_focus(Some(wid));
@@ -623,6 +780,9 @@ impl Server {
                 self.damage.add(outline(content));
             }
             _ => {}
+        }
+        if self.drag.is_some() {
+            self.update_cursor(None);
         }
     }
 
@@ -710,7 +870,15 @@ impl Server {
         match m {
             Msg::Hello { .. } => {
                 let (width, height) = (self.sw as u32, self.sh as u32);
-                self.send(ci, &Msg::Welcome { width, height });
+                self.send(
+                    ci,
+                    &Msg::Welcome {
+                        width,
+                        height,
+                        version: wsproto::VERSION,
+                        scale: 1,
+                    },
+                );
             }
             Msg::CreateWindow {
                 id,
@@ -720,12 +888,33 @@ impl Server {
                 h,
                 flags: fl,
                 title,
+                parent,
             } => {
                 let fd = self.clients[ci].as_mut().and_then(|c| c.fds.pop_front());
                 let (w, h) = (w.clamp(1, 4096), h.clamp(1, 4096));
                 let shm = fd.and_then(|f| SharedMem::map(f, (w * h * 4) as usize).ok());
                 let decorated = fl & flags::DECORATED != 0;
-                let (x, y) = if x < 0 || y < 0 {
+                let parent = (parent != 0)
+                    .then(|| {
+                        self.wins
+                            .iter()
+                            .find(|x| x.client == ci && x.cid == parent)
+                            .map(|p| (p.wid, p.content()))
+                    })
+                    .flatten();
+                let (x, y) = if let (Some((_, pc)), true) = (parent, x < 0 || y < 0) {
+                    // Centre dialogs on their owner, on screen.
+                    let area = self.work_area();
+                    let top = if decorated { TITLE_H + BORDER_W } else { 0 };
+                    (
+                        (pc.x + (pc.w - w as i32) / 2)
+                            .min(area.right() - w as i32 - BORDER_W)
+                            .max(area.x + BORDER_W),
+                        (pc.y + (pc.h - h as i32) / 3)
+                            .min(area.bottom() - h as i32 - BORDER_W)
+                            .max(area.y + top),
+                    )
+                } else if x < 0 || y < 0 {
                     let area = self.work_area();
                     let off = 40 + 28 * (self.cascade % 8);
                     let off_x = off + 100;
@@ -763,6 +952,12 @@ impl Server {
                     shm,
                     minimized: false,
                     restore: None,
+                    parent: parent.map(|p| p.0),
+                    min: (0, 0),
+                    max: (0, 0),
+                    cursor: wsproto::cursor::ARROW,
+                    icon: Vec::new(),
+                    frame_owed: false,
                 });
                 self.send(ci, &Msg::Created { id, wid });
                 self.raise(wid);
@@ -786,7 +981,9 @@ impl Server {
                 self.damage_win(wid);
             }
             Msg::Damage { id, rects } => {
-                if let Some(w) = self.wins.iter().find(|x| x.client == ci && x.cid == id) {
+                if let Some(w) = self.wins.iter_mut().find(|x| x.client == ci && x.cid == id) {
+                    // Answered with FrameDone after the next composite.
+                    w.frame_owed = true;
                     if w.minimized {
                         return;
                     }
@@ -814,6 +1011,30 @@ impl Server {
                 if let Some(w) = self.wins.iter().find(|x| x.client == ci && x.cid == id) {
                     let wid = w.wid;
                     self.remove_window(wid);
+                }
+            }
+            Msg::SetCursor { id, shape } => {
+                if let Some(w) = self.wins.iter_mut().find(|x| x.client == ci && x.cid == id) {
+                    w.cursor = shape.min(wsproto::cursor::COUNT - 1);
+                    self.pending_move = true;
+                }
+            }
+            Msg::SetSizeLimits {
+                id,
+                min_w,
+                min_h,
+                max_w,
+                max_h,
+            } => {
+                if let Some(w) = self.wins.iter_mut().find(|x| x.client == ci && x.cid == id) {
+                    w.min = (min_w.min(4096), min_h.min(4096));
+                    w.max = (max_w.min(4096), max_h.min(4096));
+                }
+            }
+            Msg::SetIcon { id, size, pixels } => {
+                if let Some(w) = self.wins.iter_mut().find(|x| x.client == ci && x.cid == id) {
+                    w.icon = scale_icon(size, &pixels);
+                    self.list_dirty = true;
                 }
             }
             Msg::Activate { wid } => self.activate(wid),
@@ -1106,6 +1327,7 @@ pub fn main() -> i32 {
         list_dirty: false,
         title_clicks: gui::widgets::ClickTracker::default(),
         cascade: 0,
+        cursor_shape: wsproto::cursor::ARROW,
     };
     s.damage.add(Rect::new(0, 0, sw, sh));
     s.compose();
@@ -1241,5 +1463,6 @@ pub fn main() -> i32 {
             s.send_window_list();
         }
         s.compose();
+        s.frames_done();
     }
 }

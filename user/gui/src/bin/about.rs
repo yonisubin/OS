@@ -4,13 +4,13 @@
 
 extern crate alloc;
 
-use gfx::font::{SANS, SANS_BOLD, SANS_LARGE};
-use gfx::{rgb, Rect};
-use gui::apps::{draw_icon, Icon};
-use gui::theme::*;
-use gui::widgets::Button;
-use gui::{flags, Display, Msg};
+use gui::apps::{icon_surface, set_window_icon, Icon};
+use gui::uiwin::UiWindow;
+use gui::{flags, Display};
+use ui::{anon, column, node, row, Action, Button, Grid, ImageView, Label, Separator, Spacer, Ui};
 use ulib::prelude::*;
+
+const CLOSE: u32 = 1;
 
 fn info() -> Vec<(&'static str, String)> {
     let mut v = Vec::new();
@@ -51,56 +51,44 @@ pub fn main() -> i32 {
         eprintln!("about: no window server");
         return 1;
     };
-    let mut win = d
-        .create_window("About Rux32", -1, -1, 380, 300, flags::DECORATED)
-        .unwrap();
-    let mut ok = Button::new("Close");
-    ok.primary = true;
-    ok.rect = Rect::new(380 - 96, 300 - 44, 84, BUTTON_H);
-    let lines = info();
-    let mut redraw = true;
-    loop {
-        if redraw {
-            redraw = false;
-            let mut c = win.canvas();
-            c.clear(WINDOW_BG);
-            draw_icon(&mut c, Icon::About, Rect::new(20, 20, 48, 48));
-            c.text(SANS_LARGE, 84, 20, "Rux32", TEXT);
-            c.text(
-                SANS,
-                84,
-                48,
-                "A UNIX-like OS for 32-bit RISC-V, in Rust",
-                TEXT_MUTED,
-            );
-            c.fill_rect(Rect::new(20, 84, 340, 1), BORDER);
-            for (i, (k, v)) in lines.iter().enumerate() {
-                let y = 98 + i as i32 * 22;
-                c.text(SANS_BOLD, 20, y, k, TEXT);
-                c.text(SANS, 120, y, v, rgb(0x3a, 0x40, 0x48));
-            }
-            ok.draw(&mut c);
-            win.present_all();
-        }
-        d.wait(&[], -1);
-        if d.closed() {
-            return 0;
-        }
-        while let Some(m) = d.next_event() {
-            match &m {
-                Msg::CloseRequest { .. } => return 0,
-                Msg::Key {
-                    code: abi::input::key::ENTER | abi::input::key::ESC,
-                    state: 1,
-                    ..
-                } => return 0,
-                _ => {}
-            }
-            let (clicked, changed) = ok.event(&m);
-            if clicked {
-                return 0;
-            }
-            redraw |= changed;
-        }
+    let mut cells = Vec::new();
+    for (k, v) in info() {
+        cells.push(anon(Label::new(k).bold()));
+        cells.push(anon(Label::new(&v)));
     }
+    let root = column([
+        anon(
+            row([
+                anon(ImageView::new(Some(icon_surface(Icon::About, 48)))),
+                anon(
+                    column([
+                        anon(Label::new("Rux32").heading()),
+                        anon(Label::new("A UNIX-like OS for 32-bit RISC-V, in Rust").muted()),
+                    ])
+                    .spacing(4),
+                ),
+            ])
+            .spacing(16),
+        ),
+        anon(Separator::horizontal()),
+        anon(Grid::new(2, cells)),
+        anon(Spacer).stretch(1),
+        anon(row([
+            anon(Spacer).stretch(1),
+            node(CLOSE, Button::new("Close").primary()),
+        ])),
+    ])
+    .spacing(12)
+    .padding(20);
+    let mut ui = Ui::new(anon(root));
+    ui.set_focus(Some(CLOSE));
+    ui.add_shortcut(abi::input::key::ESC, 0, CLOSE);
+    let Ok(mut w) = UiWindow::new(&mut d, "About Rux32", 400, 0, flags::DECORATED, ui) else {
+        return 1;
+    };
+    set_window_icon(&w.win, Icon::About);
+    gui::uiwin::run(&mut d, &mut w, |_, a| {
+        !matches!(a, Action::Clicked(CLOSE) | Action::Command(CLOSE))
+    });
+    0
 }

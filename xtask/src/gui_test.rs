@@ -6,6 +6,8 @@
 //!   pty -> shell) and checks its effect from the serial console;
 //! - opens "About Rux32" from the panel's menu with the mouse and checks
 //!   that it runs;
+//! - starts the widget gallery: types into a text field, opens a modal
+//!   dialog with a shortcut and answers it from the keyboard;
 //! - checks the final screenshot for the panel, a terminal and the window.
 
 use crate::{check, fail, out_dir, root};
@@ -26,6 +28,14 @@ const SCRIPT: &str = "\
 48000 click 60 415
 60000 click 40 462
 63000 click 60 415
+64000 wait gallery: ready
+3000 type Ada\\n
+5000 key 29 1
+5050 key 32 1
+5100 key 32 0
+5150 key 29 0
+8000 key 28 1
+8050 key 28 0
 ";
 
 struct Guest {
@@ -148,6 +158,7 @@ pub fn run(kernel: &std::path::Path, files: &[(String, u16, Vec<u8>)]) {
         }
     };
     let up = g.wait(0, "wsd:", 180);
+    let t_wsd = Instant::now();
     step(up, "window server started by init", &mut failures);
     if up {
         let from = g.len();
@@ -168,6 +179,24 @@ pub fn run(kernel: &std::path::Path, files: &[(String, u16, Vec<u8>)]) {
         step(
             ok,
             "opening About from the panel menu with the mouse",
+            &mut failures,
+        );
+        // Start the gallery after the script's last About click (63 s), so
+        // that it has the focus when the script types into it.
+        let at = t_wsd + Duration::from_secs(70);
+        std::thread::sleep(at.saturating_duration_since(Instant::now()));
+        let from = g.len();
+        g.send("gallery &\n");
+        let ok = g.wait(from, "gallery: hello, Ada", 90);
+        step(
+            ok,
+            "typing into a toolkit text field (gallery)",
+            &mut failures,
+        );
+        let ok = g.wait(from, "gallery: Dialog answer: Save", 60);
+        step(
+            ok,
+            "modal dialog opened and answered from the keyboard",
             &mut failures,
         );
         std::thread::sleep(Duration::from_secs(3));
