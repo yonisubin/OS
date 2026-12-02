@@ -117,7 +117,13 @@ impl FdtBuilder {
 }
 
 /// Device tree describing the emulated machine (QEMU `virt` addresses).
-pub fn machine_dtb(ram_size: u32, bootargs: &str, has_disk: bool, has_display: bool) -> Vec<u8> {
+pub fn machine_dtb(
+    ram_size: u32,
+    bootargs: &str,
+    has_disk: bool,
+    has_net: bool,
+    has_display: bool,
+) -> Vec<u8> {
     use crate::bus::*;
     let mut b = FdtBuilder::new();
     b.begin("")
@@ -176,6 +182,9 @@ pub fn machine_dtb(ram_size: u32, bootargs: &str, has_disk: bool, has_display: b
     let mut slots = Vec::new();
     if has_disk {
         slots.push(BLK_SLOT);
+    }
+    if has_net {
+        slots.push(NET_SLOT);
     }
     if has_display {
         slots.extend([GPU_SLOT, KEYBOARD_SLOT, TABLET_SLOT]);

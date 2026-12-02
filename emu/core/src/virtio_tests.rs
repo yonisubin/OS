@@ -474,6 +474,7 @@ fn machine_input_helpers_scale_pointer() {
         bootargs: String::new(),
         ram_mb: 8,
         display: Some((640, 480)),
+        net: false,
     };
     let mut m = crate::Machine::new(&cfg).unwrap();
     assert_eq!(m.display_size(), Some((640, 480)));

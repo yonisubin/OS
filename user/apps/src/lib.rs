@@ -4,6 +4,7 @@
 
 extern crate alloc;
 
+pub mod http;
 pub mod lineedit;
 pub mod shutil;
 pub mod textbuf;

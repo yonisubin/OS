@@ -279,6 +279,58 @@ Tests:
   - the selftest case `dns_resolver`, where a child process serves DNS on 127.0.0.1:5353: one name over UDP, another truncated over UDP and answered over TCP;
   - scenario `13-dhcp-dns.txt`, covering the boot-time lease, resolv.conf, `dhcpc -n`, refusal for non-root users and a resolver timeout.
 
+## N4: TCP tools
+
+- **TCP** came with the stack in N2. N4 adds keep-alive (`SO_KEEPALIVE`), with Linux's timings: the first probe after 2 hours idle, then one every 75 s, and the connection is dropped after 9 unanswered probes. A host test with shortened timers checks that answered probes keep a connection and unanswered ones close it with `ETIMEDOUT`. `SO_KEEPALIVE` and `TCP_NODELAY` take effect as soon as they are set, and accepted sockets inherit the listener's options.
+- **`/proc/net/unix`** lists bound Unix sockets, for `netstat -x`.
+- **Commands:**
+  - `nc` (netcat): TCP and UDP clients and servers (`-l`, `-k`, `-u`), port checks (`-z`, with ranges), connect and idle timeouts (`-w`), and closing after standard input ends (`-q`). At the end of standard input it shuts down the sending side, so the peer sees end-of-file while replies still arrive. When the peer finishes first, input that is already waiting is still sent.
+  - `telnet`: line-mode relay that refuses option negotiation and ends on `^]`.
+  - `netstat`, also installed as `ss`: TCP, UDP and Unix sockets (`-t`, `-u`, `-x`, `-l`, `-a`), the routing table (`-r`) and interface counters (`-i`).
+- **Tests:** scenario `14-tcp.txt` runs on both machines over loopback. It covers a one-way transfer, a two-way exchange, 100 KB compared with `cmp`, `netstat`/`ss` showing a listener, `nc -z` for open and closed ports, a UDP exchange and `telnet`.
+
+## N5: network applications
+
+- **`apps::http`** is a small HTTP/1.1 client shared by `wget` and `curl`.
+  - It parses URLs, sends requests (with a body for POST), and reads chunked, length-delimited and read-until-close bodies.
+  - It follows redirects, discarding each redirect's own body.
+  - Proxies come from `http_proxy`/`https_proxy`/`no_proxy`. A proxy is sent the absolute URL.
+  - Rux32 has no TLS, so `https://` URLs work only through a proxy; otherwise a clear error says so.
+- **Commands:**
+  - `wget` saves to a file (`-O`, `-O -`) and supports `--post-data`, `--header`, `-S` and `-T`.
+  - `curl` writes to standard output and supports `-o`, `-O`, `-i`, `-I`, `-L`, `-f` (exit 22), `-d` (also `@file`), `-H`, `-X`, `-v`, `-s`, `-S` and `-m`.
+  - `httpd` is a static server: it serves `/var/www` on port 80 by default, answers directories with `index.html` or a listing, sets content types by extension, refuses `..`, and forks one process per connection. It detaches unless given `-f`.
+  - `tftp` gets and puts files (RFC 1350, octet mode, retries).
+  - `ntpdate` is an SNTP client: it measures offset and delay and steps the clock (`-q` only reports).
+- **Kernel:** binding a port below 1024 now needs root.
+- **Test fixtures (`xtask/src/hostnet.rs`):**
+  - Scenario runs start a host HTTP server, which the guest reaches as `10.0.2.2:PORT` (`{{HTTP}}` in scenario lines). It serves a text file, 300 kB of data checked by SHA-256, a redirect, a chunked response and an echo of POST requests, and it also accepts proxy-style absolute URLs.
+  - QEMU's built-in TFTP server is given a directory to serve.
+  - A free host port is forwarded to guest port 8080. The new scenario directive `?get PATH TEXT` fetches from it on the host, which checks the guest's `httpd` from outside.
+- **Tests:** scenario `15-http.txt`.
+  - On both machines, over loopback: `httpd` with `wget`/`curl` (files, directory listings, HEAD, 404 with `-f`, the directory redirect) and the root-only ports.
+  - On QEMU: downloads from the host, checksummed; the redirect, chunked, POST and proxy cases; a TFTP download; and the host fetching from the guest's `httpd`.
+
+## N6: networking in rux-emu (desktop and browser)
+
+- **Device:** `emu/core/src/virtio_net.rs` is a modern virtio-net MMIO device at 0x1000_2000 (IRQ 2, in the generated device tree). It has the MAC feature, a receive and a transmit queue, and a backlog for frames waiting on receive buffers. The machine passes frames between it and the gateway at the start of each run slice, when the guest transmits, and while it idles. When traffic is in flight, idle waits are capped at 2 ms.
+- **Gateway** (`emu/core/src/netgw.rs`): a `net::Stack` in the new *promiscuous* mode.
+  - In that mode the stack accepts packets for any address and answers ARP for the other addresses on 10.0.2.0/24. It holds the SYNs of connections nobody listens for until the owner admits or refuses them (`tcp_admit`/`tcp_refuse`). It also queues UDP datagrams and echo requests that no socket wants.
+  - On top of that, the gateway is 10.0.2.2 and serves DHCP (10.0.2.15/24, router 10.0.2.2, DNS 10.0.2.3, like QEMU). It answers DNS at 10.0.2.3 for A records through the backend, answers pings to itself, and relays TCP and UDP to any address.
+  - A guest connection is accepted only once the backend's connection succeeds, so a closed remote port gives the guest `ECONNREFUSED`.
+- **Backends** implement `netgw::Backend` (non-blocking calls, results as events):
+  - **Desktop** (`emu/cli/src/hostnet.rs`): host `TcpStream`s and `UdpSocket`s with a reader thread each. Names go through the host resolver. 10.0.2.2 means the host's loopback. Ping is answered when the host accepts or refuses a TCP connection on port 80 or 443, so no privileges are needed. `--hostfwd tcp:[ADDR]:HOSTPORT-:GUESTPORT` forwards host ports into the guest. Networking is on by default (`--no-net` turns it off), and `rux32 run --hostfwd ...` passes such options through.
+  - **Browser** (`emu/wasm/src/webnet.rs` with `web/worker.js`): a page can only use `fetch`, so 10.0.2.2:3128 is an HTTP proxy.
+    - The gateway parses each proxy request (absolute URL, headers, body). The worker performs it with `fetch()`, dropping headers a page may not set, and the response goes back as HTTP/1.1 with a `Content-Length`. HTTPS works because the browser does the TLS.
+    - Requests the browser blocks (CORS) or cannot reach get a 502 that explains why.
+    - Names resolve to stand-in addresses in 198.18.0.0/15, which also answer pings.
+    - The page boots with `net.proxy=http://10.0.2.2:3128`. `/etc/profile` turns that into `http_proxy`/`https_proxy`, with `no_proxy` for the guest's own addresses.
+- **TCP fixes found on the way:** no window updates after the peer's FIN (they drew resets from a peer that had already finished), and a RST no longer cuts TIME-WAIT short (RFC 1337).
+- **Tests:**
+  - host tests of the gateway against a guest stack and a scripted backend: the DHCP lease; DNS answers and NXDOMAIN; UDP NAT; pings to the gateway, the DNS address and outside; 200 kB through TCP NAT and a refused connection; the browser proxy, including a bad request; and port forwarding;
+  - scenarios 12–15 now run their network steps on rux-emu too, including the host's test server and `?get` through `--hostfwd`. Only the TFTP step remains QEMU-only;
+  - the web test fetches the site's own `version.json` with `wget` from inside the guest on both the desktop and phone profiles.
+
 ## Source map
 
 | Path | Purpose |
@@ -300,6 +352,8 @@ Tests:
 | `kernel/src/proc/` | Tasks, context switch, scheduler |
 | `kernel/src/sync/{wait,mutex}.rs` | Wait queues, sleeping mutex |
 | `emu/core`, `emu/cli` | rux-emu emulator library and command-line front end |
+| `emu/core/src/{virtio_net,netgw}.rs` | Emulated network card and the NAT gateway |
+| `emu/cli/src/hostnet.rs`, `emu/wasm/src/webnet.rs` | Gateway backends: host sockets, browser `fetch` |
 | `crates/rxc`, `tools/rxc` | The rxc compiler and its host front end |
 | `tests/rxc/` | rxc golden programs (valid Rust) |
 | `crates/net` | TCP/IP stack (Ethernet, ARP, IPv4, ICMP, UDP, TCP) |

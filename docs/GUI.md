@@ -56,11 +56,11 @@ Rux32 uses the standard virtio devices, so QEMU and rux-emu look the same to the
 
 | Device | virtio id | rux-emu slot (address, IRQ) | QEMU option |
 |---|---|---|---|
-| GPU (2D) | 16 | `0x1000_2000`, IRQ 2 | `-device virtio-gpu-device` |
-| Keyboard | 18 | `0x1000_3000`, IRQ 3 | `-device virtio-keyboard-device` |
-| Tablet (absolute pointer) | 18 | `0x1000_4000`, IRQ 4 | `-device virtio-tablet-device` |
+| GPU (2D) | 16 | `0x1000_3000`, IRQ 3 | `-device virtio-gpu-device` |
+| Keyboard | 18 | `0x1000_4000`, IRQ 4 | `-device virtio-keyboard-device` |
+| Tablet (absolute pointer) | 18 | `0x1000_5000`, IRQ 5 | `-device virtio-tablet-device` |
 
-QEMU fills virtio slots from the top, so the kernel finds devices through the device tree and their ids, never by address.
+The block device is slot 0 and the network card slot 1. QEMU fills virtio slots from the top, so the kernel finds devices through the device tree and their ids, never by address.
 
 **Kernel:**
 - **GPU driver** (`kernel/src/drivers/virtio/gpu.rs`):

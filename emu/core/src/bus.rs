@@ -14,9 +14,13 @@ pub const VIRTIO_BASE: u32 = 0x1000_1000;
 pub const VIRTIO_IRQ: u32 = 1;
 pub const VIRTIO_SLOTS: u32 = 8;
 pub const BLK_SLOT: u32 = 0;
-pub const GPU_SLOT: u32 = 1;
-pub const KEYBOARD_SLOT: u32 = 2;
-pub const TABLET_SLOT: u32 = 3;
+/// The network card keeps slot 1 (see `virtio_net.rs`).
+pub const NET_SLOT: u32 = 1;
+pub const NET_BASE: u32 = VIRTIO_BASE + NET_SLOT * 0x1000;
+pub const NET_IRQ: u32 = VIRTIO_IRQ + NET_SLOT;
+pub const GPU_SLOT: u32 = 2;
+pub const KEYBOARD_SLOT: u32 = 3;
+pub const TABLET_SLOT: u32 = 4;
 pub const PLIC_BASE: u32 = 0x0c00_0000;
 pub const PLIC_SIZE: u32 = 0x60_0000;
 pub const RTC_BASE: u32 = 0x0010_1000;
@@ -216,6 +220,7 @@ pub struct Bus {
     pub gpu: Option<Mmio<Gpu>>,
     pub keyboard: Option<Mmio<Input>>,
     pub tablet: Option<Mmio<Input>>,
+    pub net: Option<crate::virtio_net::VirtioNet>,
     /// Wall-clock time in ns since the epoch (for the RTC).
     pub realtime_ns: u64,
     pub power: Power,
@@ -232,6 +237,7 @@ impl Bus {
             gpu: None,
             keyboard: None,
             tablet: None,
+            net: None,
             realtime_ns: 0,
             power: Power::Running,
         }
@@ -291,6 +297,7 @@ impl Bus {
                 let (slot, off) = ((pa - VIRTIO_BASE) >> 12, pa & 0xfff);
                 Some(match slot {
                     BLK_SLOT => self.blk.read(off, size),
+                    NET_SLOT if self.net.is_some() => self.net.as_mut().unwrap().read(off),
                     GPU_SLOT if self.gpu.is_some() => self.gpu.as_mut().unwrap().read(off, size),
                     KEYBOARD_SLOT if self.keyboard.is_some() => {
                         self.keyboard.as_mut().unwrap().read(off, size)
@@ -324,6 +331,14 @@ impl Bus {
                 let ram = &mut self.ram;
                 match slot {
                     BLK_SLOT => self.blk.write(off, size, v, ram),
+                    NET_SLOT => {
+                        if let Some(n) = &mut self.net {
+                            n.write(off, v);
+                            if n.tx_kick {
+                                n.process_tx(ram);
+                            }
+                        }
+                    }
                     GPU_SLOT => {
                         if let Some(d) = &mut self.gpu {
                             d.write(off, size, v, ram)
@@ -369,6 +384,8 @@ impl Bus {
         self.plic.set_level(VIRTIO_IRQ + KEYBOARD_SLOT, k);
         let t = self.tablet.as_ref().is_some_and(|d| d.irq());
         self.plic.set_level(VIRTIO_IRQ + TABLET_SLOT, t);
+        let n = self.net.as_ref().is_some_and(|n| n.int_status != 0);
+        self.plic.set_level(NET_IRQ, n);
         self.plic.seip()
     }
 }

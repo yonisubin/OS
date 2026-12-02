@@ -363,6 +363,9 @@ pub fn setsockopt(fd: i32, level: u32, name: u32, val: usize, len: usize) -> KRe
         (IPPROTO_TCP, TCP_NODELAY) => o.nodelay = int()? != 0,
         _ => return Err(Errno::ENOPROTOOPT),
     }
+    let opts = *o;
+    drop(o);
+    s.apply_opts(&opts);
     Ok(0)
 }
 

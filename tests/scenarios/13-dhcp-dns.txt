@@ -1,16 +1,16 @@
-# DHCP and name lookups. On QEMU eth0 was configured by dhcpc at boot.
+# DHCP and name lookups. eth0 was configured by dhcpc at boot.
 > host localhost
 < localhost has address 127.0.0.1
 > ping -c 1 gateway
-@qemu < 1 received
-@qemu > cat /etc/resolv.conf
-@qemu < nameserver 10.0.2.3
-@qemu > ip addr show dev eth0
-@qemu < inet 10.0.2.15/24
-@qemu > dhcpc -n eth0
-@qemu < leased 10.0.2.15/24 from 10.0.2.2, router 10.0.2.2, dns 10.0.2.3
-@qemu > su user -c 'dhcpc eth0'
-@qemu < Operation not permitted
+< 1 received
+> cat /etc/resolv.conf
+< nameserver 10.0.2.3
+> ip addr show dev eth0
+< inet 10.0.2.15/24
+> dhcpc -n eth0
+< leased 10.0.2.15/24 from 10.0.2.2, router 10.0.2.2, dns 10.0.2.3
+> su user -c 'dhcpc eth0'
+< Operation not permitted
 # A name server that is not there times out cleanly.
 > nslookup example.com 127.0.0.1
 < no servers could be reached

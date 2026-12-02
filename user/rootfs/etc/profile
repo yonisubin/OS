@@ -10,3 +10,14 @@ alias ll='ls -l'
 alias la='ls -a'
 alias l='ls'
 alias ..='cd ..'
+# In the browser the only way out is the gateway's HTTP proxy; the page
+# passes its address as net.proxy= on the kernel command line.
+for _a in $(cat /proc/cmdline); do
+    case "$_a" in
+        net.proxy=*)
+            export http_proxy="${_a#net.proxy=}" https_proxy="${_a#net.proxy=}"
+            export no_proxy=localhost,127.0.0.1,10.0.2.15
+            ;;
+    esac
+done
+unset _a

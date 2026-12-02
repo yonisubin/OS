@@ -9,6 +9,12 @@
 //!   `^C` / `^Z` / `^D`  send a control character
 //!   `~ secs`       pause (e.g. to let a job start before sending ^C)
 //!   `= prompt`     wait for the shell prompt
+//!   `@qemu ...`    a line that only applies on QEMU (needs its network)
+//!   `?get PATH TEXT`  the host fetches PATH from the guest's port 8080
+//!                  (forwarded) and expects TEXT in the reply
+//!
+//! `{{HTTP}}` in a line becomes the host test server's address as seen
+//! from the guest, `{{BIG_SHA256}}` the checksum of its /big.bin.
 
 use crate::{fail, qemu, root, using_emu, Machine};
 use std::io::{Read, Write};
@@ -136,11 +142,13 @@ pub fn run_all_with(kernel: &Path, disk: Option<&Path>, dir: &Path) {
         files.retain(|f| f.to_string_lossy().contains(&only));
     }
 
+    let testnet = crate::hostnet::TestNet::start();
+    let net_opts = testnet.qemu_opts();
     let mut child = qemu(&Machine {
         kernel,
         disk,
         append: "init.autologin=root",
-        hostfwd: &[],
+        net_opts: &net_opts,
     })
     .stdin(Stdio::piped())
     .stdout(Stdio::piped())
@@ -186,6 +194,8 @@ pub fn run_all_with(kernel: &Path, disk: Option<&Path>, dir: &Path) {
                 Some(rest) => rest,
                 None => line,
             };
+            let expanded = testnet.expand(line);
+            let line = expanded.as_str();
             if let Some(keys) = line.strip_prefix(">>> ") {
                 // Raw keys sent immediately (to a running program).
                 con.send(&unescape_keys(keys));
@@ -215,6 +225,18 @@ pub fn run_all_with(kernel: &Path, disk: Option<&Path>, dir: &Path) {
                 for f in forbidden.drain(..) {
                     if con.since_mark().contains(&f) {
                         con.dump_and_fail(&format!("{ctx}: unexpected output {f:?}"));
+                    }
+                }
+            } else if let Some(rest) = line.strip_prefix("?get ") {
+                let (path, want) = rest.split_once(' ').unwrap_or((rest, ""));
+                let start = Instant::now();
+                loop {
+                    match testnet.get_from_guest(path) {
+                        Ok(body) if body.contains(want) => break,
+                        r if start.elapsed() > step_timeout() => {
+                            con.dump_and_fail(&format!("{ctx}: GET {path} from the guest: {r:?}"))
+                        }
+                        _ => thread::sleep(Duration::from_millis(200)),
                     }
                 }
             } else if let Some(secs) = line.strip_prefix("~ ") {

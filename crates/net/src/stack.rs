@@ -153,6 +153,34 @@ pub struct Stack {
     pub tcp: Tcp,
     /// Incremented whenever socket state may have changed (wake-ups).
     pub events: u64,
+    /// Gateway mode (the emulator's NAT): accept packets for any address,
+    /// answer ARP for neighbours, and hand traffic that no socket wants to
+    /// the owner through the queues below.
+    pub promiscuous: bool,
+    /// Connection attempts nobody listens for (promiscuous): the SYN is
+    /// held here until the owner calls `tcp_admit` (accept it) or
+    /// `tcp_refuse`. Repeated SYNs for a held attempt are dropped.
+    pub intercepted: Vec<HeldSyn>,
+    /// UDP datagrams no socket wanted (promiscuous).
+    pub foreign_udp: VecDeque<ForeignUdp>,
+    /// Echo requests to other addresses (promiscuous): (from, to, message).
+    pub foreign_echo: VecDeque<(Ip, Ip, Vec<u8>)>,
+}
+
+/// A held connection attempt (promiscuous mode).
+#[derive(Clone, Debug)]
+pub struct HeldSyn {
+    pub src: (Ip, u16),
+    pub dst: (Ip, u16),
+    segment: Vec<u8>,
+}
+
+/// A UDP datagram for an address or port nobody listens on.
+#[derive(Clone, Debug)]
+pub struct ForeignUdp {
+    pub src: (Ip, u16),
+    pub dst: (Ip, u16),
+    pub data: Vec<u8>,
 }
 
 pub const ARP_TTL: u64 = 300_000;
@@ -185,6 +213,10 @@ impl Stack {
             udp: Slab::default(),
             tcp: Tcp::default(),
             events: 0,
+            promiscuous: false,
+            intercepted: Vec::new(),
+            foreign_udp: VecDeque::new(),
+            foreign_echo: VecDeque::new(),
         };
         let lo = s.add_iface("lo", [0; 6], true);
         s.set_addr(lo, [127, 0, 0, 1], 8);
@@ -404,7 +436,8 @@ impl Stack {
                     return;
                 };
                 let my = self.ifaces[iface].ip;
-                let for_us = Some(ip.dst) == my
+                let for_us = self.promiscuous
+                    || Some(ip.dst) == my
                     || ip.dst == [255; 4]
                     || my.is_none()
                     || my.is_some_and(|m| {
@@ -433,7 +466,12 @@ impl Stack {
     fn arp_input(&mut self, iface: usize, p: &[u8]) {
         let Some(a) = parse_arp(p) else { return };
         let my = self.ifaces[iface].ip;
-        if a.spa != [0; 4] && (Some(a.tpa) == my || self.arp.contains_key(&a.spa)) {
+        // In gateway mode, answer for every other address on the network.
+        let proxy = self.promiscuous
+            && a.tpa != a.spa
+            && a.tpa != [0; 4]
+            && my.is_some_and(|m| same_net(m, a.tpa, self.ifaces[iface].prefix));
+        if a.spa != [0; 4] && (Some(a.tpa) == my || proxy || self.arp.contains_key(&a.spa)) {
             self.arp.insert(a.spa, (a.sha, self.now + ARP_TTL, iface));
             // Flush packets waiting for this address.
             if let Some(k) = self.pending.iter().position(|p| p.next_hop == a.spa) {
@@ -443,7 +481,7 @@ impl Stack {
                 }
             }
         }
-        if a.op == ARP_REQUEST && Some(a.tpa) == my {
+        if a.op == ARP_REQUEST && (Some(a.tpa) == my || proxy) {
             let r = Arp {
                 op: ARP_REPLY,
                 sha: self.ifaces[iface].mac,
@@ -517,6 +555,9 @@ impl Stack {
             PROTO_ICMP => self.icmp_input(src, dst, payload),
             PROTO_UDP => self.udp_input(iface, src, dst, payload),
             PROTO_TCP => {
+                if self.promiscuous && self.intercept_tcp(src, dst, payload) {
+                    return;
+                }
                 let out = self.tcp.input(self.now, src, dst, payload);
                 self.flush_tcp(out);
             }
@@ -527,6 +568,12 @@ impl Stack {
     fn icmp_input(&mut self, src: Ip, dst: Ip, p: &[u8]) {
         let Some(m) = parse_icmp(p) else { return };
         match m.kind {
+            ICMP_ECHO_REQUEST if self.promiscuous && !self.is_local(dst) => {
+                if self.foreign_echo.len() < 64 {
+                    self.foreign_echo.push_back((src, dst, p.to_vec()));
+                    self.events += 1;
+                }
+            }
             ICMP_ECHO_REQUEST if dst != [255; 4] => {
                 let reply = build_icmp(ICMP_ECHO_REPLY, 0, m.id, m.seq, m.payload);
                 let _ = self.send_ip(Some(dst), src, PROTO_ICMP, &reply, DEFAULT_TTL, None);
@@ -587,6 +634,17 @@ impl Stack {
             if !bcast {
                 break;
             }
+        }
+        if !delivered && self.promiscuous {
+            if self.foreign_udp.len() < 256 {
+                self.foreign_udp.push_back(ForeignUdp {
+                    src: (src, u.src_port),
+                    dst: (dst, u.dst_port),
+                    data: u.payload.to_vec(),
+                });
+                self.events += 1;
+            }
+            return;
         }
         if !delivered && !bcast {
             // Port unreachable: IP header + first 8 bytes of the datagram.
@@ -780,6 +838,79 @@ impl Stack {
 
     pub fn udp_close(&mut self, h: usize) {
         self.udp.remove(h);
+    }
+
+    /// Gateway mode: holds a SYN for an address and port nobody listens
+    /// on (see `intercepted`). Returns true if the segment was taken.
+    fn intercept_tcp(&mut self, src: Ip, dst: Ip, seg: &[u8]) -> bool {
+        let Some((h, _)) = parse_tcp(src, dst, seg) else {
+            return false;
+        };
+        if h.flags & TCP_SYN == 0 || h.flags & TCP_ACK != 0 {
+            return false;
+        }
+        if self.tcp.has_conn_for(src, dst, h.src_port, h.dst_port) {
+            return false;
+        }
+        let (s, d) = ((src, h.src_port), (dst, h.dst_port));
+        if !self.intercepted.iter().any(|x| x.src == s && x.dst == d) && self.intercepted.len() < 64
+        {
+            self.intercepted.push(HeldSyn {
+                src: s,
+                dst: d,
+                segment: seg.to_vec(),
+            });
+            self.events += 1;
+        }
+        true
+    }
+
+    /// Accepts a held connection: returns the established-to-be connection
+    /// handle (it completes the handshake on its own).
+    pub fn tcp_admit(&mut self, held: &HeldSyn) -> Result<usize> {
+        let l = self.tcp.listen(held.dst, 1)?;
+        let out = self
+            .tcp
+            .input(self.now, held.src.0, held.dst.0, &held.segment);
+        self.flush_tcp(out);
+        // The handshake's first step created a child of the listener.
+        let child = self
+            .tcp
+            .conns
+            .iter()
+            .find(|(_, c)| c.parent == Some(l))
+            .map(|(i, _)| i);
+        if let Some(c) = child {
+            if let Some(cc) = self.tcp.conns.get_mut(c) {
+                cc.parent = None;
+            }
+        }
+        self.tcp.conns.remove(l);
+        child.ok_or(Error::Invalid)
+    }
+
+    /// Refuses a held connection (the guest gets a reset).
+    pub fn tcp_refuse(&mut self, held: &HeldSyn) {
+        let out = self
+            .tcp
+            .input(self.now, held.src.0, held.dst.0, &held.segment);
+        self.flush_tcp(out);
+    }
+
+    /// Sends a UDP datagram from any address (gateway mode replies).
+    pub fn udp_send_raw(&mut self, src: (Ip, u16), dst: (Ip, u16), data: &[u8]) -> Result<()> {
+        if data.len() > 65507 {
+            return Err(Error::MsgSize);
+        }
+        let seg = build_udp(src.0, dst.0, src.1, dst.1, data);
+        self.send_ip(Some(src.0), dst.0, PROTO_UDP, &seg, DEFAULT_TTL, None)
+    }
+
+    /// Answers an echo request taken from `foreign_echo`.
+    pub fn echo_reply_raw(&mut self, from: Ip, to: Ip, request: &[u8]) -> Result<()> {
+        let m = parse_icmp(request).ok_or(Error::Invalid)?;
+        let reply = build_icmp(ICMP_ECHO_REPLY, 0, m.id, m.seq, m.payload);
+        self.send_ip(Some(from), to, PROTO_ICMP, &reply, DEFAULT_TTL, None)
     }
 
     /// Removes expired ARP entries (call occasionally).

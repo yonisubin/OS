@@ -197,6 +197,53 @@ async function persist() {
   } catch { /* storage may be unavailable (private mode) */ }
 }
 
+// ---- network: the gateway's HTTP proxy, served with fetch() ----
+// Headers a page may not set (the browser supplies its own).
+const FORBIDDEN = /^(accept-charset|accept-encoding|connection|content-length|cookie2?|date|dnt|expect|host|keep-alive|origin|referer|te|trailer|transfer-encoding|upgrade|via|user-agent|proxy-.*|sec-.*)$/i;
+
+function pumpHttp() {
+  for (;;) {
+    const id = wasm.net_next_request();
+    if (!id) return;
+    const raw = mem().slice(wasm.net_request_ptr(), wasm.net_request_ptr() + wasm.net_request_len());
+    const end = raw.findIndex((b, i) => b === 10 && raw[i + 1] === 10);
+    const head = new TextDecoder().decode(raw.subarray(0, end)).split("\n");
+    const body = raw.subarray(end + 2);
+    const [method, url] = head;
+    const headers = new Headers();
+    for (const l of head.slice(2)) {
+      const t = l.indexOf("\t");
+      if (t > 0 && !FORBIDDEN.test(l.slice(0, t))) {
+        try { headers.append(l.slice(0, t), l.slice(t + 1)); } catch { /* invalid header */ }
+      }
+    }
+    const init = { method, headers, redirect: "manual", cache: "no-store" };
+    if (method !== "GET" && method !== "HEAD") init.body = body;
+    fetch(url, init).then(async (r) => {
+      // An opaque redirect (manual mode) has status 0: report a plain 302.
+      const status = r.type === "opaqueredirect" ? 302 : r.status;
+      let meta = (r.statusText || (status === 302 ? "Found" : "OK")) + "\n";
+      r.headers.forEach((v, k) => { meta += `${k}\t${v}\n`; });
+      const data = new Uint8Array(method === "HEAD" ? 0 : await r.arrayBuffer());
+      respond(id, status, meta, data);
+    }).catch((e) => {
+      const text = `Rux32 browser gateway: could not fetch ${url}\n` +
+        `The browser blocked the request or the site is unreachable. In a web page, only ` +
+        `this site and sites that allow cross-origin requests (CORS) can be reached.\n(${e})\n`;
+      respond(id, 502, "Bad Gateway\ncontent-type\ttext/plain\n", new TextEncoder().encode(text));
+    });
+  }
+}
+
+function respond(id, status, meta, data) {
+  if (!wasm) return;
+  const m = copyIn(new TextEncoder().encode(meta));
+  const d = copyIn(data);
+  wasm.net_response(id, status, m[0], m[1], d[0], d[1]);
+  wasm.wasm_free(m[0], m[1]); wasm.wasm_free(d[0], d[1]);
+  if (running) soon();
+}
+
 function loop() {
   if (!running) return;
   const t0 = performance.now();
@@ -207,6 +254,7 @@ function loop() {
   }
   drainOutput();
   drawDamage();
+  pumpHttp();
   collectDirty();
   if (performance.now() - lastPersist > 1000) { lastPersist = performance.now(); persist(); }
   if (selftest) checkSelftest();
@@ -241,7 +289,9 @@ function finishSelftest() {
 
 // Standard boot arguments: quiet, plus the terminal size from the page.
 let ttyArgs = "";
-const QUIET = () => ("quiet init.autologin=user " + ttyArgs).trim();
+// net.proxy= makes /etc/profile point http_proxy/https_proxy at the
+// gateway's HTTP proxy, the browser's only way out.
+const QUIET = () => ("quiet init.autologin=user net.proxy=http://10.0.2.2:3128 " + ttyArgs).trim();
 
 self.onmessage = async (e) => {
   const m = e.data;

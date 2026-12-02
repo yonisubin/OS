@@ -25,6 +25,10 @@ pub enum State {
 /// netstat row: local, remote, state, receive queue, send queue.
 pub type ConnInfo = ((Ip, u16), (Ip, u16), State, usize, usize);
 
+/// Keep-alive timing (Linux defaults): idle time before the first probe,
+/// time between probes, and unanswered probes before giving up.
+pub const KEEPALIVE: (u64, u64, u32) = (7_200_000, 75_000, 9);
+
 pub const SND_CAP: usize = 64 * 1024;
 pub const RCV_CAP: usize = 128 * 1024;
 const OUR_WSCALE: u8 = 3;
@@ -93,11 +97,17 @@ pub struct Conn {
     /// The application closed the socket; free it when the connection ends.
     pub orphan: bool,
     ack_now: bool,
+    /// SO_KEEPALIVE: probe an idle connection.
+    pub keepalive: bool,
+    last_rx: u64,
+    ka_probes: u32,
 }
 
 #[derive(Default)]
 pub struct Tcp {
     pub conns: Slab<Conn>,
+    /// Keep-alive timing override (tests); `None` uses `KEEPALIVE`.
+    pub keepalive_timing: Option<(u64, u64, u32)>,
     pub out: Vec<(Ip, Ip, Vec<u8>)>,
     pub changed: bool,
     pub iss_seed: u32,
@@ -146,6 +156,9 @@ impl Conn {
             error: None,
             orphan: false,
             ack_now: false,
+            keepalive: false,
+            last_rx: 0,
+            ka_probes: 0,
         }
     }
 
@@ -342,9 +355,12 @@ impl Tcp {
         for (i, b) in c.rcv_buf.drain(..n).enumerate() {
             buf[i] = b;
         }
-        // Window update when it has opened noticeably.
+        // Window update when it has opened noticeably (pointless once the
+        // peer has finished sending).
         let w = c.rcv_window();
-        if w >= c.last_adv + c.mss.max(RCV_CAP / 4) || (c.last_adv < c.mss && w >= c.mss) {
+        if !c.fin_received
+            && (w >= c.last_adv + c.mss.max(RCV_CAP / 4) || (c.last_adv < c.mss && w >= c.mss))
+        {
             c.ack_now = true;
             self.output(now, h);
         }
@@ -455,6 +471,12 @@ impl Tcp {
         self.conns.get(h).and_then(|c| c.error)
     }
 
+    pub fn set_keepalive(&mut self, h: usize, on: bool) {
+        if let Some(c) = self.conns.get_mut(h) {
+            c.keepalive = on;
+        }
+    }
+
     pub fn set_nodelay(&mut self, h: usize, on: bool) {
         if let Some(c) = self.conns.get_mut(h) {
             c.nodelay = on;
@@ -496,12 +518,32 @@ impl Tcp {
             })
     }
 
+    /// Whether a segment from `src:sport` to `dst:dport` belongs to an
+    /// existing connection or listener.
+    pub fn has_conn_for(&self, src: Ip, dst: Ip, sport: u16, dport: u16) -> bool {
+        let h = TcpHdr {
+            src_port: sport,
+            dst_port: dport,
+            seq: 0,
+            ack: 0,
+            flags: 0,
+            window: 0,
+            mss: None,
+            wscale: None,
+        };
+        self.find(src, dst, &h).is_some()
+    }
+
     fn segment(&mut self, now: u64, src: Ip, dst: Ip, h: &TcpHdr, data: &[u8]) {
         let Some(id) = self.find(src, dst, h) else {
             send_rst(&mut self.out, src, dst, h, data.len());
             return;
         };
         self.changed = true;
+        if let Some(c) = self.conns.get_mut(id) {
+            c.last_rx = now;
+            c.ka_probes = 0;
+        }
         let st = self.conns.get(id).unwrap().state;
         match st {
             State::Listen => {
@@ -640,6 +682,10 @@ impl Tcp {
             return;
         }
         if h.flags & TCP_RST != 0 {
+            // RFC 1337: a reset cannot cut TIME-WAIT short.
+            if c.state == State::TimeWait {
+                return;
+            }
             if c.state == State::SynRcvd && c.parent.is_some() {
                 self.conns.remove(id);
                 return;
@@ -986,6 +1032,26 @@ impl Tcp {
                     c.retx_at = Some(now + c.rto);
                     c.persist_at = None;
                 }
+            }
+            let (idle, intvl, count) = self.keepalive_timing.unwrap_or(KEEPALIVE);
+            if c.keepalive
+                && matches!(c.state, State::Established | State::CloseWait)
+                && c.snd_max == c.snd_una
+                && now >= c.last_rx + idle + c.ka_probes as u64 * intvl
+            {
+                if c.ka_probes >= count {
+                    c.error = Some(Error::TimedOut);
+                    c.state = State::Closed;
+                    self.changed = true;
+                    if c.orphan {
+                        self.conns.remove(id);
+                    }
+                    continue;
+                }
+                // A probe: an ACK for old data, which the peer must answer.
+                let hd = c.header(TCP_ACK, c.snd_una.wrapping_sub(1));
+                emit(&mut self.out, c, &hd, &[]);
+                c.ka_probes += 1;
             }
             let Some(t) = c.retx_at else { continue };
             let outstanding = c.snd_max != c.snd_una;

@@ -255,6 +255,10 @@ impl InetSocket {
         let SockAddr::Inet(ip, port) = addr else {
             return Err(Errno::EAFNOSUPPORT);
         };
+        // Ports below 1024 are reserved for root.
+        if port != 0 && port < 1024 && crate::proc::current().inner.lock().euid != 0 {
+            return Err(Errno::EACCES);
+        }
         let mut st = self.st.lock();
         match self.proto {
             P_UDP => {
@@ -654,6 +658,19 @@ impl InetSocket {
         self.st.lock().listening
     }
 
+    pub fn apply_opts(&self, o: &Opts) {
+        if self.proto != P_TCP {
+            return;
+        }
+        let st = self.st.lock();
+        if let (Some(h), false) = (st.h, st.listening) {
+            with(|s| {
+                s.tcp.set_keepalive(h, o.keepalive);
+                s.tcp.set_nodelay(h, o.nodelay);
+            });
+        }
+    }
+
     pub fn bind_device(&self, dev: &str) -> KResult<()> {
         if crate::proc::current().inner.lock().euid != 0 {
             return Err(Errno::EPERM);
@@ -917,7 +934,7 @@ pub fn ioctl(req: u32, arg: usize) -> KResult<usize> {
 
 // ---- /proc/net ----
 
-pub const PROC_FILES: &[&str] = &["arp", "dev", "ifaces", "route", "tcp", "udp"];
+pub const PROC_FILES: &[&str] = &["arp", "dev", "ifaces", "route", "tcp", "udp", "unix"];
 
 fn ip_s(ip: Ip) -> String {
     net::wire::ip_str(ip)
@@ -949,6 +966,9 @@ fn state_name(s: State) -> &'static str {
 /// Generates a /proc/net file (Rux32's own simple, whitespace-separated
 /// layouts with a header line).
 pub fn proc_file(name: &str) -> Option<String> {
+    if name == "unix" {
+        return Some(super::unix::proc_list());
+    }
     with(|s| {
         let mut o = String::new();
         match name {

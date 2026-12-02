@@ -111,14 +111,25 @@ impl Socket {
     pub fn accept(self: &Arc<Self>, nonblock: bool) -> KResult<(Arc<Socket>, Option<SockAddr>)> {
         match &self.proto {
             Proto::Unix(u) => u.accept(nonblock),
-            Proto::Inet(i) => i.accept(nonblock, self.timeout(true)),
+            Proto::Inet(i) => {
+                // Accepted sockets inherit the listener's options.
+                let (sock, peer) = i.accept(nonblock, self.timeout(true))?;
+                let o = *self.opts.lock();
+                *sock.opts.lock() = o;
+                sock.apply_opts(&o);
+                Ok((sock, peer))
+            }
         }
     }
 
     pub fn connect(self: &Arc<Self>, addr: SockAddr, nonblock: bool) -> KResult<()> {
         match &self.proto {
             Proto::Unix(u) => u.connect(self, addr, nonblock),
-            Proto::Inet(i) => i.connect(addr, nonblock, self.timeout(false)),
+            Proto::Inet(i) => {
+                let r = i.connect(addr, nonblock, self.timeout(false));
+                i.apply_opts(&self.opts.lock());
+                r
+            }
         }
     }
 
@@ -176,6 +187,13 @@ impl Socket {
         match &self.proto {
             Proto::Unix(_) => 0,
             Proto::Inet(i) => i.take_error(),
+        }
+    }
+
+    /// Passes changed options on to the protocol.
+    pub fn apply_opts(&self, o: &Opts) {
+        if let Proto::Inet(i) = &self.proto {
+            i.apply_opts(o);
         }
     }
 

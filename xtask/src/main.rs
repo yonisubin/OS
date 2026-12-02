@@ -2,6 +2,7 @@
 
 mod bundle;
 mod gui_test;
+mod hostnet;
 mod rxc_test;
 mod scenario;
 mod utils_test;
@@ -192,6 +193,7 @@ const DEFAULT_PASSWORDS: &[(&str, &str)] = &[("root", "rux32"), ("user", "user")
 /// Extra names for programs (symbolic links in /bin).
 const ALIASES: &[(&str, &str)] = &[
     ("[", "test"),
+    ("ss", "netstat"),
     ("egrep", "grep"),
     ("fgrep", "grep"),
     ("unexpand", "expand"),
@@ -466,8 +468,8 @@ pub struct Machine<'a> {
     pub kernel: &'a Path,
     pub disk: Option<&'a Path>,
     pub append: &'a str,
-    /// QEMU `hostfwd` rules, e.g. `tcp::8080-:80`.
-    pub hostfwd: &'a [&'a str],
+    /// Extra QEMU `-netdev user` options (`hostfwd=...`, `tftp=...`).
+    pub net_opts: &'a [String],
 }
 
 static USE_EMU: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -507,6 +509,11 @@ pub fn qemu(m: &Machine) -> Command {
         if !m.append.is_empty() {
             c.args(["--append", m.append]);
         }
+        for o in m.net_opts {
+            if let Some(f) = o.strip_prefix("hostfwd=") {
+                c.args(["--hostfwd", f]);
+            }
+        }
         if GUI.load(std::sync::atomic::Ordering::Relaxed) {
             c.args(["--display", GUI_SIZE]);
         }
@@ -542,8 +549,9 @@ fn qemu_command(m: &Machine) -> Command {
     }
     // User-mode networking: the guest is 10.0.2.15, the host 10.0.2.2.
     let mut netdev = String::from("user,id=n0");
-    for f in m.hostfwd {
-        netdev.push_str(&format!(",hostfwd={f}"));
+    for o in m.net_opts {
+        netdev.push(',');
+        netdev.push_str(o);
     }
     c.args(["-netdev", &netdev])
         .args(["-device", "virtio-net-device,netdev=n0"]);
@@ -580,7 +588,7 @@ fn run(opts: &Opts) {
         kernel: &kernel,
         disk: (!opts.ram).then_some(img.as_path()),
         append: "init.autologin=root",
-        hostfwd: &[],
+        net_opts: &[],
     });
     if opts.gdb {
         c.args(["-s", "-S"]);
@@ -677,7 +685,7 @@ fn boot_and_capture(kernel: &Path, append: &str) -> String {
         kernel,
         disk: None,
         append,
-        hostfwd: &[],
+        net_opts: &[],
     })
     .stdin(Stdio::null())
     .stdout(Stdio::piped())
