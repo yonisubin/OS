@@ -996,6 +996,30 @@ impl Widget for DrawArea {
 
 // ---------------------------------------------------------------------------
 
+/// Makes a non-empty mouse selection the primary selection.
+fn emit_selection(buf: &TextBuf, cx: &mut Cx) {
+    let t = buf.selected_text();
+    if !t.is_empty() {
+        cx.emit(Action::Selection(t));
+    }
+}
+
+/// The text to insert for dropped data: text as is, files as their paths.
+fn drop_text(mime: &str, data: &[u8]) -> Option<String> {
+    let s = String::from_utf8_lossy(data);
+    match mime {
+        crate::mime::TEXT => Some(s.into_owned()),
+        crate::mime::URI_LIST => {
+            let paths: Vec<&str> = s
+                .lines()
+                .filter_map(|l| l.trim().strip_prefix("file://"))
+                .collect();
+            Some(paths.join(" "))
+        }
+        _ => None,
+    }
+}
+
 /// Colours a line: returns spans (byte start, byte end, colour).
 pub type Highlighter = fn(&str) -> Vec<(usize, usize, Color)>;
 
@@ -1176,8 +1200,14 @@ impl Widget for TextField {
             } => {
                 let p = self.col_at(x - inner.x + self.scroll);
                 match clicks {
-                    2 => self.buf.select_word(p),
-                    3 => self.buf.select_all(),
+                    2 => {
+                        self.buf.select_word(p);
+                        emit_selection(&self.buf, cx);
+                    }
+                    3 => {
+                        self.buf.select_all();
+                        emit_selection(&self.buf, cx);
+                    }
                     _ => {
                         self.buf.move_to(p, false);
                         self.drag = true;
@@ -1197,14 +1227,31 @@ impl Widget for TextField {
                 true
             }
             Event::Up { .. } => {
-                self.drag = false;
+                if core::mem::take(&mut self.drag) {
+                    emit_selection(&self.buf, cx);
+                }
                 true
             }
             Event::Down {
+                x,
                 button: button::MIDDLE,
                 ..
             } => {
-                cx.emit(Action::PasteRequest(cx.id));
+                let p = self.col_at(x - inner.x + self.scroll);
+                self.buf.move_to(p, false);
+                cx.request_focus();
+                cx.emit(Action::PastePrimary(cx.id));
+                true
+            }
+            Event::Drop { x, mime, data, .. } => {
+                let Some(text) = drop_text(mime, data) else {
+                    return false;
+                };
+                let p = self.col_at(x - inner.x + self.scroll);
+                self.buf.move_to(p, false);
+                self.buf.insert(&text.replace('\n', " "));
+                cx.request_focus();
+                cx.emit(Action::Changed(cx.id));
                 true
             }
             Event::Paste(s) => {
@@ -1250,6 +1297,9 @@ pub struct TextArea {
     /// Optional colouring: returns colour spans (byte start, end, colour)
     /// for a line.
     pub highlight: Option<Highlighter>,
+    /// Dropped files are inserted as paths (otherwise the program gets
+    /// them as `Action::Dropped`).
+    pub drop_paths: bool,
     drag: bool,
     rows: usize,
     cols: usize,
@@ -1266,6 +1316,7 @@ impl TextArea {
             top: 0,
             left: 0,
             highlight: None,
+            drop_paths: true,
             drag: false,
             rows: 1,
             cols: 1,
@@ -1448,8 +1499,14 @@ impl Widget for TextArea {
                 }
                 let p = self.pos_at(*x, *y, r);
                 match clicks {
-                    2 => self.buf.select_word(p),
-                    3 => self.buf.select_line(p.line),
+                    2 => {
+                        self.buf.select_word(p);
+                        emit_selection(&self.buf, cx);
+                    }
+                    3 => {
+                        self.buf.select_line(p.line);
+                        emit_selection(&self.buf, cx);
+                    }
                     _ => {
                         self.buf.move_to(p, false);
                         self.drag = true;
@@ -1470,14 +1527,36 @@ impl Widget for TextArea {
                 true
             }
             Event::Up { .. } => {
-                self.drag = false;
+                if core::mem::take(&mut self.drag) {
+                    emit_selection(&self.buf, cx);
+                }
                 true
             }
             Event::Down {
+                x,
+                y,
                 button: button::MIDDLE,
                 ..
             } => {
-                cx.emit(Action::PasteRequest(cx.id));
+                let p = self.pos_at(*x, *y, r);
+                self.buf.move_to(p, false);
+                cx.request_focus();
+                cx.emit(Action::PastePrimary(cx.id));
+                true
+            }
+            Event::Drop { x, y, mime, data } => {
+                if mime == crate::mime::URI_LIST && !self.drop_paths {
+                    return false;
+                }
+                let Some(text) = drop_text(mime, data) else {
+                    return false;
+                };
+                let p = self.pos_at(*x, *y, r);
+                self.buf.move_to(p, false);
+                self.buf.insert(&text);
+                self.reveal();
+                cx.request_focus();
+                cx.emit(Action::Changed(cx.id));
                 true
             }
             Event::Wheel { delta, .. } => {

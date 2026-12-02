@@ -7,7 +7,8 @@
 //! - opens "About Rux32" from the panel's menu with the mouse and checks
 //!   that it runs;
 //! - starts the widget gallery: types into a text field, opens a modal
-//!   dialog with a shortcut and answers it from the keyboard;
+//!   dialog with a shortcut and answers it from the keyboard, then copies
+//!   the field's text and reads the clipboard back with `clip -o`;
 //! - checks the final screenshot for the panel, a terminal and the window.
 
 use crate::{check, fail, out_dir, root};
@@ -36,6 +37,12 @@ const SCRIPT: &str = "\
 5150 key 29 0
 8000 key 28 1
 8050 key 28 0
+11000 key 29 1
+11050 key 30 1
+11100 key 30 0
+11150 key 46 1
+11200 key 46 0
+11250 key 29 0
 ";
 
 struct Guest {
@@ -197,6 +204,13 @@ pub fn run(kernel: &std::path::Path, files: &[(String, u16, Vec<u8>)]) {
         step(
             ok,
             "modal dialog opened and answered from the keyboard",
+            &mut failures,
+        );
+        std::thread::sleep(Duration::from_secs(8));
+        let ok = g.poll("clip -o; echo :clip-end\n", "Ada:clip-end", 40);
+        step(
+            ok,
+            "text copied with Ctrl+C reaches the clipboard (clip -o)",
             &mut failures,
         );
         std::thread::sleep(Duration::from_secs(3));

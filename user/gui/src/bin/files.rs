@@ -1,5 +1,7 @@
 //! files: a file manager. Double-click (or Enter) opens folders, text in
 //! Text Editor, images in Image Viewer, and runs programs in a terminal.
+//! Drag files to other windows (as `text/uri-list`); files dropped on the
+//! window are copied into the folder shown.
 //!
 //!   files [directory]
 #![no_std]
@@ -9,15 +11,20 @@ extern crate alloc;
 
 use abi::input::key;
 use abi::mode::*;
-use gfx::font::SANS;
-use gfx::{rgb, Rect};
-use gui::theme::*;
-use gui::widgets::{Button, FieldAction, ListAction, ListItem, ListView, TextField};
-use gui::{flags, Display, Msg, Window};
+use gfx::rgb;
+use gui::uiwin::UiWindow;
+use gui::{flags, mime, Display};
+use ui::{
+    anon, column, node, toolbar, Action, Button, ListItem, ListView, StatusBar, TextField, Ui,
+};
 use ulib::prelude::*;
 
-const TOOLBAR: i32 = 40;
-const STATUS: i32 = 24;
+const UP: u32 = 1;
+const HOME: u32 = 2;
+const PATH: u32 = 3;
+const LIST: u32 = 4;
+const STATUS: u32 = 5;
+const BACK: u32 = 10;
 
 struct Entry {
     name: String,
@@ -51,26 +58,12 @@ fn is_image(name: &str) -> bool {
 }
 
 struct Files {
-    win: Window,
     path: String,
     entries: Vec<Entry>,
-    list: ListView,
-    up: Button,
-    home: Button,
-    field: TextField,
-    status: String,
 }
 
 impl Files {
-    fn layout(&mut self) {
-        let (w, h) = (self.win.width as i32, self.win.height as i32);
-        self.up.rect = Rect::new(8, 6, 44, BUTTON_H);
-        self.home.rect = Rect::new(56, 6, 60, BUTTON_H);
-        self.field.rect = Rect::new(124, 6, w - 132, BUTTON_H);
-        self.list.rect = Rect::new(0, TOOLBAR, w, h - TOOLBAR - STATUS);
-    }
-
-    fn load(&mut self, path: &str) {
+    fn load(&mut self, w: &mut UiWindow, path: &str) {
         let path = if path.is_empty() { "/" } else { path };
         match fs::read_dir(path) {
             Ok(list) => {
@@ -94,36 +87,48 @@ impl Files {
                 let items = entries
                     .iter()
                     .map(|e| {
-                        let mut it = ListItem::new(&e.name);
-                        it.icon = Some(kind_color(e));
-                        it.detail = if e.mode & S_IFMT == S_IFDIR {
-                            String::from("folder")
-                        } else {
-                            human(e.size)
-                        };
-                        it.bold = e.mode & S_IFMT == S_IFDIR;
+                        let mut it = ListItem::new(&e.name)
+                            .color(kind_color(e))
+                            .detail(&if e.mode & S_IFMT == S_IFDIR {
+                                String::from("folder")
+                            } else {
+                                human(e.size)
+                            });
+                        if e.mode & S_IFMT == S_IFDIR {
+                            it = it.bold();
+                        }
                         it
                     })
                     .collect();
-                self.list.set_items(items);
-                self.status = format!("{} items", entries.len());
+                if let Some(l) = w.ui.get_mut::<ListView>(LIST) {
+                    l.set_items(items);
+                }
+                self.status(w, &format!("{} items", entries.len()));
                 self.entries = entries;
                 self.path = String::from(path);
-                self.field.set_text(path);
-                self.win
+                if let Some(f) = w.ui.get_mut::<TextField>(PATH) {
+                    f.set_text(path);
+                }
+                w.win
                     .set_title(&format!("{} — Files", fs::basename(path).max("/")));
             }
-            Err(e) => self.status = format!("{path}: {e}"),
+            Err(e) => self.status(w, &format!("{path}: {e}")),
         }
     }
 
-    fn open(&mut self, i: usize) {
+    fn status(&self, w: &mut UiWindow, s: &str) {
+        if let Some(b) = w.ui.get_mut::<StatusBar>(STATUS) {
+            b.left = String::from(s);
+        }
+    }
+
+    fn open(&mut self, w: &mut UiWindow, i: usize) {
         let Some(e) = self.entries.get(i) else { return };
         let full = fs::join(&self.path, &e.name);
         let is_dir =
             e.mode & S_IFMT == S_IFDIR || (e.mode & S_IFMT == S_IFLNK && fs::is_dir(&full));
         if is_dir {
-            self.load(&full);
+            self.load(w, &full);
         } else if is_image(&e.name) {
             let _ = gui::spawn("/bin/imgview", &[&full]);
         } else if e.mode & 0o111 != 0 && e.mode & S_IFMT == S_IFREG {
@@ -133,38 +138,52 @@ impl Files {
         }
     }
 
-    fn draw(&mut self) {
-        let (w, h) = (self.win.width as i32, self.win.height as i32);
-        let status = self.status.clone();
-        let sel = self.list.selected.and_then(|i| self.entries.get(i));
-        let info = sel.map(|e| format!("{}   {:o}   {}", e.name, e.mode & 0o7777, human(e.size)));
-        let mut c = self.win.canvas();
-        c.fill_rect(Rect::new(0, 0, w, TOOLBAR), WINDOW_BG);
-        c.fill_rect(Rect::new(0, TOOLBAR - 1, w, 1), BORDER);
-        self.up.draw(&mut c);
-        self.home.draw(&mut c);
-        self.field.draw(&mut c);
-        self.list.draw(&mut c);
-        let sb = Rect::new(0, h - STATUS, w, STATUS);
-        c.fill_rect(sb, WINDOW_BG);
-        c.fill_rect(Rect::new(0, sb.y, w, 1), BORDER);
-        c.text_clipped(
-            SANS,
-            Rect::new(8, sb.y, w / 2 - 8, sb.h),
-            &status,
-            TEXT_MUTED,
-        );
-        if let Some(i) = info {
-            let iw = SANS.width(&i) as i32;
-            c.text_clipped(
-                SANS,
-                Rect::new((w - iw - 8).max(w / 2), sb.y, w / 2 - 8, sb.h),
-                &i,
-                TEXT_MUTED,
-            );
-        }
-        self.win.present_all();
+    /// Full paths of the selected entries.
+    fn selected(&self, w: &UiWindow) -> Vec<String> {
+        w.ui.get::<ListView>(LIST)
+            .map(|l| l.selection())
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|i| self.entries.get(i))
+            .map(|e| fs::join(&self.path, &e.name))
+            .collect()
     }
+
+    /// Copies dropped files into the current folder.
+    fn receive(&mut self, w: &mut UiWindow, paths: Vec<String>) {
+        let mut copied = 0;
+        let mut err = None;
+        for p in &paths {
+            let dest = fs::join(&self.path, fs::basename(p));
+            if dest == *p {
+                continue;
+            }
+            match copy_file(p, &dest) {
+                Ok(()) => copied += 1,
+                Err(e) => err = Some(format!("{}: {e}", fs::basename(p))),
+            }
+        }
+        let path = self.path.clone();
+        self.load(w, &path);
+        match err {
+            Some(e) => self.status(w, &format!("Copied {copied} of {}; {e}", paths.len())),
+            None => self.status(w, &format!("Copied {copied} file(s)")),
+        }
+    }
+}
+
+fn copy_file(from: &str, to: &str) -> Result<(), String> {
+    let st = fs::stat(from).map_err(|e| format!("{e}"))?;
+    if st.mode & S_IFMT != S_IFREG {
+        return Err(String::from("only plain files can be copied here"));
+    }
+    if fs::exists(to) {
+        return Err(String::from("already exists"));
+    }
+    let data = fs::read(from).map_err(|e| format!("{e}"))?;
+    fs::write(to, &data).map_err(|e| format!("{e}"))?;
+    let _ = fs::chmod(to, st.mode & 0o7777);
+    Ok(())
 }
 
 #[no_mangle]
@@ -173,98 +192,95 @@ pub fn main() -> i32 {
         eprintln!("files: no window server");
         return 1;
     };
-    let win = d
-        .create_window(
-            "Files",
-            -1,
-            -1,
-            460,
-            420,
-            flags::DECORATED | flags::RESIZABLE,
-        )
-        .unwrap();
-    gui::apps::set_window_icon(&win, gui::apps::Icon::Files);
+    let root = column([
+        anon(toolbar(vec![
+            node(UP, Button::new("Up").flat()).tip("Parent folder (Backspace)"),
+            node(HOME, Button::new("Home").flat()),
+            node(PATH, TextField::new("")).stretch(1),
+        ])),
+        node(LIST, ListView::new(Vec::new()).multi().draggable()).stretch(1),
+        node(STATUS, StatusBar::new("")),
+    ]);
+    let mut ui = Ui::new(anon(root));
+    ui.add_shortcut(key::BACKSPACE, 0, BACK);
+    ui.set_focus(Some(LIST));
+    let Ok(mut w) = UiWindow::new(
+        &mut d,
+        "Files",
+        460,
+        420,
+        flags::DECORATED | flags::RESIZABLE,
+        ui,
+    ) else {
+        return 1;
+    };
+    gui::apps::set_window_icon(&w.win, gui::apps::Icon::Files);
+    w.win.set_size_limits(260, 200, 0, 0);
     let start = env::args()
         .get(1)
         .cloned()
         .or_else(|| env::var("HOME").map(String::from))
         .unwrap_or_else(|| String::from("/"));
     let mut f = Files {
-        win,
         path: String::new(),
         entries: Vec::new(),
-        list: ListView::new(),
-        up: Button::new("Up"),
-        home: Button::new("Home"),
-        field: TextField::new(""),
-        status: String::new(),
     };
-    f.layout();
-    f.load(&start);
-    f.draw();
+    f.load(&mut w, &start);
     loop {
-        d.wait(&[], -1);
+        w.render();
+        d.wait(&[], w.timeout());
         if d.closed() {
             return 0;
         }
-        let mut redraw = false;
         while let Some(m) = d.next_event() {
-            match &m {
-                Msg::CloseRequest { .. } => return 0,
-                Msg::Configure { w, h, .. } => {
-                    let _ = f.win.resize(*w, *h);
-                    f.layout();
-                    redraw = true;
-                    continue;
-                }
-                Msg::Key {
-                    code: key::BACKSPACE,
-                    state: 1,
-                    ..
-                } if !f.field.focused => {
+            w.handle(&m);
+        }
+        w.tick();
+        if w.close_requested {
+            return 0;
+        }
+        for a in w.take_actions() {
+            match a {
+                Action::Clicked(UP) | Action::Command(BACK) => {
+                    // Backspace in the path field edits it instead.
+                    if matches!(a, Action::Command(_)) && w.ui.focus() == Some(PATH) {
+                        continue;
+                    }
                     let parent = String::from(fs::dirname(&f.path));
-                    f.load(&parent);
-                    redraw = true;
-                    continue;
+                    f.load(&mut w, &parent);
+                }
+                Action::Clicked(HOME) => {
+                    let h = String::from(env::var("HOME").unwrap_or("/"));
+                    f.load(&mut w, &h);
+                }
+                Action::Submitted(PATH) => {
+                    let p =
+                        w.ui.get::<TextField>(PATH)
+                            .map(|t| t.text())
+                            .unwrap_or_default();
+                    f.load(&mut w, &p);
+                    w.ui.set_focus(Some(LIST));
+                }
+                Action::Activated(LIST, i) => f.open(&mut w, i),
+                Action::Selected(LIST, i) => {
+                    if let Some(e) = f.entries.get(i) {
+                        let s = format!("{}   {:o}   {}", e.name, e.mode & 0o7777, human(e.size));
+                        if let Some(b) = w.ui.get_mut::<StatusBar>(STATUS) {
+                            b.right = s;
+                        }
+                    }
+                }
+                Action::DragStart(LIST) => {
+                    let paths = f.selected(&w);
+                    let refs: Vec<&str> = paths.iter().map(|p| p.as_str()).collect();
+                    w.start_drag(mime::URI_LIST, wsproto::uri_list(&refs).as_bytes());
+                }
+                Action::Dropped(_, m, data) if m == mime::URI_LIST => {
+                    let paths = wsproto::parse_uri_list(&String::from_utf8_lossy(&data));
+                    f.receive(&mut w, paths);
                 }
                 _ => {}
             }
-            let (up, r1) = f.up.event(&m);
-            let (home, r2) = f.home.event(&m);
-            redraw |= r1 || r2;
-            if up {
-                let parent = String::from(fs::dirname(&f.path));
-                f.load(&parent);
-                redraw = true;
-            }
-            if home {
-                let h = String::from(env::var("HOME").unwrap_or("/"));
-                f.load(&h);
-                redraw = true;
-            }
-            match f.field.event(&m) {
-                FieldAction::Submit => {
-                    let p = f.field.text.clone();
-                    f.field.focused = false;
-                    f.load(&p);
-                    redraw = true;
-                }
-                FieldAction::None => {}
-                _ => redraw = true,
-            }
-            if !f.field.focused {
-                match f.list.event(&m) {
-                    ListAction::Activated(i) => {
-                        f.open(i);
-                        redraw = true;
-                    }
-                    ListAction::None => {}
-                    _ => redraw = true,
-                }
-            }
-        }
-        if redraw {
-            f.draw();
         }
         gui::reap_children();
     }

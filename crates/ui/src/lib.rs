@@ -75,6 +75,13 @@ pub mod cursor {
 /// Input in window coordinates.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
+    /// Data dropped at (x, y).
+    Drop {
+        x: i32,
+        y: i32,
+        mime: String,
+        data: Vec<u8>,
+    },
     Move {
         x: i32,
         y: i32,
@@ -132,6 +139,22 @@ pub enum Action {
     PasteRequest(Id),
     /// Input on a `DrawArea`, in its own coordinates.
     Input(Id, Event),
+    /// Text was selected with the mouse: make it the primary selection.
+    Selection(String),
+    /// Middle click in a text widget: answer with `Ui::paste` and the
+    /// primary selection.
+    PastePrimary(Id),
+    /// The user started dragging from this widget (lists): the program
+    /// calls `Window::start_drag` with the data.
+    DragStart(Id),
+    /// Data dropped on a widget that did not take it: (widget, mime, data).
+    Dropped(Id, String, Vec<u8>),
+}
+
+/// Data types for `Event::Drop` (the same as `wsproto::mime`).
+pub mod mime {
+    pub const TEXT: &str = "text/plain";
+    pub const URI_LIST: &str = "text/uri-list";
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -660,6 +683,22 @@ impl Ui {
         self.dispatch(id, &Event::Paste(String::from(text)));
     }
 
+    /// Data dropped on the window at (x, y): offered to the widgets there
+    /// (text widgets insert text), else reported as `Action::Dropped`.
+    pub fn drop_at(&mut self, x: i32, y: i32, mime: &str, data: &[u8]) {
+        let e = Event::Drop {
+            x,
+            y,
+            mime: String::from(mime),
+            data: data.to_vec(),
+        };
+        if self.bubble(x, y, &e).is_none() {
+            let id = self.path(x, y).last().copied().unwrap_or(0);
+            self.actions
+                .push(Action::Dropped(id, String::from(mime), data.to_vec()));
+        }
+    }
+
     /// Runs `e` through the widget `id`; returns whether it was used.
     fn dispatch(&mut self, id: Id, e: &Event) -> bool {
         let Ui {
@@ -1042,6 +1081,7 @@ impl Ui {
                     self.dispatch(f, &e);
                 }
             }
+            Event::Drop { x, y, mime, data } => self.drop_at(x, y, &mime, &data),
         }
     }
 

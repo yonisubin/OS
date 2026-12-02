@@ -152,8 +152,12 @@ pub struct ListView {
     pub marked: Vec<bool>,
     pub multi: bool,
     pub row_h: i32,
+    /// Dragging rows emits `Action::DragStart`.
+    pub draggable: bool,
     rows: Rows,
     anchor: usize,
+    /// Left press on a row that may become a drag: (x, y, row).
+    press: Option<(i32, i32, usize)>,
 }
 
 impl ListView {
@@ -165,9 +169,17 @@ impl ListView {
             marked: vec![false; n],
             multi: false,
             row_h: 0,
+            draggable: false,
             rows: Rows::default(),
             anchor: 0,
+            press: None,
         }
+    }
+
+    /// Rows can be dragged (`Action::DragStart`).
+    pub fn draggable(mut self) -> ListView {
+        self.draggable = true;
+        self
     }
 
     pub fn multi(mut self) -> ListView {
@@ -291,8 +303,14 @@ impl Widget for ListView {
                 } else {
                     let i = self.rows.top + ((y - r.y) / rh) as usize;
                     if i < n {
-                        if b == button::RIGHT && self.marked.get(i) == Some(&true) {
-                            // Keep the selection for a context menu.
+                        let marked = self.marked.get(i) == Some(&true);
+                        if b == button::LEFT && self.draggable && clicks == 1 {
+                            self.press = Some((x, y, i));
+                            cx.capture();
+                        }
+                        if marked && (b == button::RIGHT || self.press.is_some()) {
+                            // Keep the selection for a context menu or a
+                            // drag of several rows.
                         } else {
                             self.pick(i, 0);
                         }
@@ -313,8 +331,24 @@ impl Widget for ListView {
                     self.rows.bar_move(y, r, n);
                 }
             }
+            Event::Move { x, y, buttons } if self.press.is_some() => {
+                let (px, py, _) = self.press.unwrap_or_default();
+                if buttons == 0 {
+                    self.press = None;
+                } else if (x - px).abs() + (y - py).abs() > 6 {
+                    self.press = None;
+                    cx.emit(Action::DragStart(cx.id));
+                }
+            }
             Event::Up { .. } => {
                 self.rows.drag = None;
+                // A click (not a drag) on a selected row selects just it.
+                if let Some((_, _, i)) = self.press.take() {
+                    if self.marked.iter().filter(|m| **m).count() > 1 {
+                        self.pick(i, 0);
+                        cx.emit(Action::Selected(cx.id, i));
+                    }
+                }
             }
             Event::Wheel { delta, .. } => self.rows.wheel(delta, n),
             Event::Key { code, ch, mods: m } => {

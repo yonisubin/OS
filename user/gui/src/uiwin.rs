@@ -7,7 +7,21 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use ui::{Action, Event, Ui};
 use ulib::sys::SysResult;
+use wsproto::mime;
 use wsproto::pointer;
+use wsproto::selection::{CLIPBOARD, PRIMARY};
+
+/// Clipboard data as text to paste, if it is text.
+pub fn clip_text(mime: &str, data: &[u8]) -> Option<String> {
+    match mime {
+        mime::TEXT => Some(String::from_utf8_lossy(data).into_owned()),
+        mime::URI_LIST => {
+            let s = String::from_utf8_lossy(data);
+            Some(wsproto::parse_uri_list(&s).join(" "))
+        }
+        _ => None,
+    }
+}
 
 pub struct UiWindow {
     pub win: Window,
@@ -17,8 +31,10 @@ pub struct UiWindow {
     cursor: u8,
     /// The user asked to close the window.
     pub close_requested: bool,
-    /// Text copied with Ctrl+C inside this program (until G9's clipboard).
-    clipboard: String,
+    /// Paste requests waiting for `ClipData`: (serial, widget).
+    pastes: Vec<(u32, ui::Id)>,
+    /// Last pointer position (to end a drag cleanly).
+    pointer: (i32, i32),
 }
 
 impl UiWindow {
@@ -56,7 +72,8 @@ impl UiWindow {
             frame_pending: false,
             cursor: ui::cursor::ARROW,
             close_requested: false,
-            clipboard: String::new(),
+            pastes: Vec::new(),
+            pointer: (0, 0),
         };
         u.render();
         Ok(u)
@@ -68,7 +85,28 @@ impl UiWindow {
 
     /// Handles a message; returns false if it was for another window.
     pub fn handle(&mut self, m: &Msg) -> bool {
+        // Clipboard answers are matched by serial, not window.
+        if let Msg::ClipData {
+            serial,
+            mime,
+            chunk,
+            ..
+        } = m
+        {
+            let Some(i) = self.pastes.iter().position(|p| p.0 == *serial) else {
+                return false;
+            };
+            let (_, wid) = self.pastes.remove(i);
+            if let Some(text) = clip_text(mime, chunk) {
+                self.ui.paste(wid, &text);
+            }
+            return true;
+        }
         let id = match m {
+            Msg::DropData { id, .. }
+            | Msg::DragOver { id, .. }
+            | Msg::DragLeave { id }
+            | Msg::DragEnded { id, .. } => *id,
             Msg::Configure { id, .. }
             | Msg::Key { id, .. }
             | Msg::Pointer { id, .. }
@@ -90,6 +128,19 @@ impl UiWindow {
                 }
             }
             Msg::FrameDone { .. } => self.frame_pending = false,
+            Msg::DropData {
+                x, y, mime, chunk, ..
+            } => self.ui.drop_at(*x, *y, mime, chunk),
+            Msg::DragEnded { .. } => {
+                // The drag took over the pointer: release the widget that
+                // started it.
+                let (x, y) = self.pointer;
+                self.ui.handle(Event::Up {
+                    x,
+                    y,
+                    button: wsproto::button::LEFT,
+                });
+            }
             Msg::Focus { focused, .. } => self.ui.set_active(*focused),
             Msg::CloseRequest { .. } => self.close_requested = true,
             Msg::Key {
@@ -115,6 +166,7 @@ impl UiWindow {
                 wheel,
                 ..
             } => {
+                self.pointer = (*x, *y);
                 let e = match *kind {
                     pointer::MOVE => Event::Move {
                         x: *x,
@@ -146,21 +198,36 @@ impl UiWindow {
         true
     }
 
-    /// Takes the actions, handling clipboard requests itself.
+    /// Takes the actions, handling the clipboard ones itself.
     pub fn take_actions(&mut self) -> Vec<Action> {
         let acts = self.ui.take_actions();
         let mut out = Vec::new();
         for a in acts {
             match a {
-                Action::Copy(s) => self.clipboard = s,
-                Action::PasteRequest(id) => {
-                    let s = self.clipboard.clone();
-                    self.ui.paste(id, &s);
+                Action::Copy(s) => {
+                    let _ = self.win.set_selection(CLIPBOARD, mime::TEXT, s.as_bytes());
                 }
+                Action::Selection(s) => {
+                    let _ = self.win.set_selection(PRIMARY, mime::TEXT, s.as_bytes());
+                }
+                Action::PasteRequest(id) => self.paste(CLIPBOARD, id),
+                Action::PastePrimary(id) => self.paste(PRIMARY, id),
                 other => out.push(other),
             }
         }
         out
+    }
+
+    /// Pastes selection `sel` into widget `id` when it arrives.
+    pub fn paste(&mut self, sel: u8, id: ui::Id) {
+        if let Ok(serial) = self.win.request_selection(sel) {
+            self.pastes.push((serial, id));
+        }
+    }
+
+    /// Starts dragging `data` (call on `Action::DragStart`).
+    pub fn start_drag(&mut self, mime: &str, data: &[u8]) {
+        let _ = self.win.start_drag(mime, data);
     }
 
     /// Paints and presents what changed (unless a frame is still pending).

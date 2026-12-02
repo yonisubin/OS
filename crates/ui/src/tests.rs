@@ -492,3 +492,110 @@ fn splitter_and_scroll_area() {
     });
     assert_eq!(ui.node(1).unwrap().rect.w, 150);
 }
+
+#[test]
+fn mouse_selection_middle_click_and_drops() {
+    let mut ui = form();
+    let r = ui.node(NAME).unwrap().rect;
+    let (cx, cy) = center(&ui, NAME);
+    click(&mut ui, cx, cy);
+    typ(&mut ui, "hello world");
+    ui.take_actions();
+    // Drag across the text: the selection becomes the primary selection.
+    ui.set_time(10_000);
+    ui.handle(Event::Move {
+        x: r.x + 7,
+        y: cy,
+        buttons: 0,
+    });
+    ui.handle(Event::Down {
+        x: r.x + 7,
+        y: cy,
+        button: button::LEFT,
+        clicks: 1,
+    });
+    ui.handle(Event::Move {
+        x: r.right() - 4,
+        y: cy,
+        buttons: button::LEFT,
+    });
+    ui.handle(Event::Up {
+        x: r.right() - 4,
+        y: cy,
+        button: button::LEFT,
+    });
+    let acts = ui.take_actions();
+    assert!(
+        acts.contains(&Action::Selection(String::from("hello world"))),
+        "{acts:?}"
+    );
+    // Middle click asks for the primary selection.
+    ui.set_time(20_000);
+    ui.handle(Event::Down {
+        x: r.x + 7,
+        y: cy,
+        button: button::MIDDLE,
+        clicks: 1,
+    });
+    ui.handle(Event::Up {
+        x: r.x + 7,
+        y: cy,
+        button: button::MIDDLE,
+    });
+    assert!(ui.take_actions().contains(&Action::PastePrimary(NAME)));
+    ui.paste(NAME, ">");
+    assert_eq!(ui.get::<TextField>(NAME).unwrap().text(), ">hello world");
+    // Dropped text goes into the field under the pointer.
+    ui.drop_at(r.right() - 4, cy, mime::TEXT, b"!");
+    assert_eq!(ui.get::<TextField>(NAME).unwrap().text(), ">hello world!");
+    // Dropped files become their paths.
+    ui.get_mut::<TextField>(NAME).unwrap().set_text("");
+    ui.drop_at(cx, cy, mime::URI_LIST, b"file:///a\r\nfile:///b c\r\n");
+    assert_eq!(ui.get::<TextField>(NAME).unwrap().text(), "/a /b c");
+    // Elsewhere the program gets the data.
+    ui.take_actions();
+    let (bx, by) = center(&ui, OK);
+    ui.drop_at(bx, by, mime::URI_LIST, b"file:///x\r\n");
+    assert_eq!(
+        ui.take_actions(),
+        vec![Action::Dropped(
+            OK,
+            String::from(mime::URI_LIST),
+            b"file:///x\r\n".to_vec()
+        )]
+    );
+}
+
+#[test]
+fn list_rows_start_drags() {
+    let items = ["a", "b", "c"].iter().map(|s| ListItem::new(s)).collect();
+    let mut ui = Ui::new(node(LIST, ListView::new(items).multi().draggable()));
+    ui.resize(200, 120);
+    let r = ui.node(LIST).unwrap().rect;
+    let y = r.y + 30; // second row
+    ui.handle(Event::Down {
+        x: r.x + 20,
+        y,
+        button: button::LEFT,
+        clicks: 1,
+    });
+    ui.handle(Event::Move {
+        x: r.x + 22,
+        y: y + 2,
+        buttons: button::LEFT,
+    });
+    assert!(!ui.take_actions().contains(&Action::DragStart(LIST)));
+    ui.handle(Event::Move {
+        x: r.x + 60,
+        y: y + 30,
+        buttons: button::LEFT,
+    });
+    ui.handle(Event::Up {
+        x: r.x + 60,
+        y: y + 30,
+        button: button::LEFT,
+    });
+    let acts = ui.take_actions();
+    assert!(acts.contains(&Action::DragStart(LIST)), "{acts:?}");
+    assert_eq!(ui.get::<ListView>(LIST).unwrap().selection(), vec![1]);
+}
