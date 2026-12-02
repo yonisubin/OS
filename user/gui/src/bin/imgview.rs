@@ -96,7 +96,8 @@ pub fn main() -> i32 {
         },
         None => (sample(), String::from("sample picture")),
     };
-    let (iw, ih) = (img.width, img.height);
+    let (mut iw, mut ih) = (img.width, img.height);
+    let mut label = label;
     let mut view = ImageView::new(Some(img));
     view.background = Some(rgb(0x2a, 0x2f, 0x37));
     let root = column([
@@ -164,6 +165,28 @@ pub fn main() -> i32 {
         for a in win.take_actions() {
             let cmd = match a {
                 Action::Clicked(c) | Action::Command(c) => c,
+                Action::Dropped(_, m, data) if m == gui::mime::URI_LIST => {
+                    // Show the first dropped file.
+                    let paths = wsproto::parse_uri_list(&String::from_utf8_lossy(&data));
+                    let Some(p) = paths.first() else { continue };
+                    match fs::read(p)
+                        .map_err(|e| format!("{e}"))
+                        .and_then(|b| gfx::image::decode(&b))
+                    {
+                        Ok(img) => {
+                            (iw, ih) = (img.width, img.height);
+                            label = String::from(fs::basename(p));
+                            win.win.set_title(&format!("{label} — Image Viewer"));
+                            if let Some(v) = win.ui.get_mut::<ImageView>(IMAGE) {
+                                v.image = Some(img);
+                                v.zoom = None;
+                            }
+                        }
+                        Err(e) => label = format!("{p}: {e}"),
+                    }
+                    update_status(&mut win.ui, &label, iw, ih);
+                    continue;
+                }
                 _ => continue,
             };
             let area = win.ui.node(IMAGE).map_or(Rect::new(0, 0, 1, 1), |n| n.rect);

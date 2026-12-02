@@ -19,7 +19,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 pub const SOCKET_PATH: &str = "/run/wsd.sock";
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 const HEADER: usize = 8;
 /// Largest payload accepted (protects against garbage).
 pub const MAX_PAYLOAD: usize = 64 * 1024;
@@ -53,6 +53,56 @@ pub mod cursor {
     pub const MOVE: u8 = 7;
     pub const CROSSHAIR: u8 = 8;
     pub const COUNT: u8 = 9;
+}
+
+/// Selections for `ClipOffer`/`ClipRequest`.
+pub mod selection {
+    /// Ctrl+C / Ctrl+V.
+    pub const CLIPBOARD: u8 = 0;
+    /// The last text selected with the mouse (middle-click pastes it).
+    pub const PRIMARY: u8 = 1;
+}
+
+/// Data types used for the clipboard and drag and drop.
+pub mod mime {
+    pub const TEXT: &str = "text/plain";
+    /// `file://` URLs, one per line (`\r\n` separated).
+    pub const URI_LIST: &str = "text/uri-list";
+}
+
+/// Clipboard and drag data travel in chunks of at most this many bytes.
+pub const CHUNK: usize = 60 * 1024;
+/// Largest clipboard or drag transfer.
+pub const MAX_TRANSFER: usize = 16 << 20;
+
+/// Splits `data` into protocol chunks: `(chunk, last)`; at least one.
+pub fn chunks(data: &[u8]) -> impl Iterator<Item = (&[u8], bool)> {
+    let n = data.len().div_ceil(CHUNK).max(1);
+    (0..n).map(move |i| {
+        let end = ((i + 1) * CHUNK).min(data.len());
+        (&data[(i * CHUNK).min(data.len())..end], i + 1 == n)
+    })
+}
+
+/// `file://` URL list for paths.
+pub fn uri_list(paths: &[&str]) -> String {
+    let mut s = String::new();
+    for p in paths {
+        s.push_str("file://");
+        s.push_str(p);
+        s.push_str("\r\n");
+    }
+    s
+}
+
+/// Paths of the `file://` URLs in a URL list.
+pub fn parse_uri_list(s: &str) -> Vec<String> {
+    s.lines()
+        .map(|l| l.trim())
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .filter_map(|l| l.strip_prefix("file://"))
+        .map(String::from)
+        .collect()
 }
 
 /// Window icons are square, at most this many pixels across.
@@ -175,7 +225,65 @@ pub enum Msg {
         pixels: Vec<u32>,
     },
 
+    /// Offers data as the new contents of a selection (`selection::*`).
+    /// Large data is split into chunks; the last one has `last` set.
+    ClipOffer {
+        sel: u8,
+        mime: String,
+        chunk: Vec<u8>,
+        last: bool,
+    },
+    /// Asks for a selection's contents (answered with `ClipData`).
+    ClipRequest {
+        sel: u8,
+        serial: u32,
+    },
+    /// While a button is held over window `id`: start dragging this data.
+    StartDrag {
+        id: u32,
+        mime: String,
+        chunk: Vec<u8>,
+        last: bool,
+    },
+
     // ---- server -> client ----
+    /// A selection's contents (empty `mime` if there is none), in chunks.
+    ClipData {
+        sel: u8,
+        serial: u32,
+        mime: String,
+        chunk: Vec<u8>,
+        last: bool,
+    },
+    /// Another program took over the selection.
+    ClipLost {
+        sel: u8,
+    },
+    /// Something is being dragged over window `id`.
+    DragOver {
+        id: u32,
+        x: i32,
+        y: i32,
+        mime: String,
+    },
+    /// The drag left window `id` (or was cancelled).
+    DragLeave {
+        id: u32,
+    },
+    /// The data was dropped on window `id` at (x, y), in chunks.
+    DropData {
+        id: u32,
+        x: i32,
+        y: i32,
+        mime: String,
+        chunk: Vec<u8>,
+        last: bool,
+    },
+    /// The drag started from window `id` is over.
+    DragEnded {
+        id: u32,
+        dropped: bool,
+    },
     Welcome {
         width: u32,
         height: u32,
@@ -268,6 +376,10 @@ impl W {
         self.u32(b.len() as u32);
         self.0.extend_from_slice(b);
     }
+    fn bytes(&mut self, b: &[u8]) {
+        self.u32(b.len() as u32);
+        self.0.extend_from_slice(b);
+    }
     fn rect(&mut self, r: &WRect) {
         self.i32(r.x);
         self.i32(r.y);
@@ -308,6 +420,13 @@ impl<'a> Rd<'a> {
             return Err(Malformed);
         }
         Ok(String::from_utf8_lossy(self.take(n)?).into())
+    }
+    fn bytes(&mut self) -> Result<Vec<u8>, Malformed> {
+        let n = self.u32()? as usize;
+        if n > CHUNK {
+            return Err(Malformed);
+        }
+        Ok(self.take(n)?.into())
     }
     fn rect(&mut self) -> Result<WRect, Malformed> {
         Ok(WRect {
@@ -428,6 +547,85 @@ pub fn encode(m: &Msg) -> Vec<u8> {
         Msg::FrameDone { id } => {
             w.u32(*id);
             109
+        }
+        Msg::ClipOffer {
+            sel,
+            mime,
+            chunk,
+            last,
+        } => {
+            w.u8(*sel);
+            w.str(mime);
+            w.bytes(chunk);
+            w.u8(*last as u8);
+            13
+        }
+        Msg::ClipRequest { sel, serial } => {
+            w.u8(*sel);
+            w.u32(*serial);
+            14
+        }
+        Msg::StartDrag {
+            id,
+            mime,
+            chunk,
+            last,
+        } => {
+            w.u32(*id);
+            w.str(mime);
+            w.bytes(chunk);
+            w.u8(*last as u8);
+            15
+        }
+        Msg::ClipData {
+            sel,
+            serial,
+            mime,
+            chunk,
+            last,
+        } => {
+            w.u8(*sel);
+            w.u32(*serial);
+            w.str(mime);
+            w.bytes(chunk);
+            w.u8(*last as u8);
+            110
+        }
+        Msg::ClipLost { sel } => {
+            w.u8(*sel);
+            111
+        }
+        Msg::DragOver { id, x, y, mime } => {
+            w.u32(*id);
+            w.i32(*x);
+            w.i32(*y);
+            w.str(mime);
+            112
+        }
+        Msg::DragLeave { id } => {
+            w.u32(*id);
+            113
+        }
+        Msg::DropData {
+            id,
+            x,
+            y,
+            mime,
+            chunk,
+            last,
+        } => {
+            w.u32(*id);
+            w.i32(*x);
+            w.i32(*y);
+            w.str(mime);
+            w.bytes(chunk);
+            w.u8(*last as u8);
+            114
+        }
+        Msg::DragEnded { id, dropped } => {
+            w.u32(*id);
+            w.u8(*dropped as u8);
+            115
         }
         Msg::Created { id, wid } => {
             w.u32(*id);
@@ -553,6 +751,49 @@ fn decode_payload(kind: u16, p: &[u8]) -> Result<Msg, Malformed> {
             Msg::SetIcon { id, size, pixels }
         }
         109 => Msg::FrameDone { id: r.u32()? },
+        13 => Msg::ClipOffer {
+            sel: r.u8()?,
+            mime: r.str()?,
+            chunk: r.bytes()?,
+            last: r.bool()?,
+        },
+        14 => Msg::ClipRequest {
+            sel: r.u8()?,
+            serial: r.u32()?,
+        },
+        15 => Msg::StartDrag {
+            id: r.u32()?,
+            mime: r.str()?,
+            chunk: r.bytes()?,
+            last: r.bool()?,
+        },
+        110 => Msg::ClipData {
+            sel: r.u8()?,
+            serial: r.u32()?,
+            mime: r.str()?,
+            chunk: r.bytes()?,
+            last: r.bool()?,
+        },
+        111 => Msg::ClipLost { sel: r.u8()? },
+        112 => Msg::DragOver {
+            id: r.u32()?,
+            x: r.i32()?,
+            y: r.i32()?,
+            mime: r.str()?,
+        },
+        113 => Msg::DragLeave { id: r.u32()? },
+        114 => Msg::DropData {
+            id: r.u32()?,
+            x: r.i32()?,
+            y: r.i32()?,
+            mime: r.str()?,
+            chunk: r.bytes()?,
+            last: r.bool()?,
+        },
+        115 => Msg::DragEnded {
+            id: r.u32()?,
+            dropped: r.bool()?,
+        },
         3 => Msg::SetBuffer {
             id: r.u32()?,
             w: r.u32()?,
@@ -691,6 +932,19 @@ mod tests {
     use alloc::vec;
 
     #[test]
+    fn chunking_and_uri_lists() {
+        let big = vec![7u8; CHUNK * 2 + 5];
+        let c: Vec<_> = chunks(&big).collect();
+        assert_eq!(c.len(), 3);
+        assert_eq!(c[2], (&big[..5], true));
+        assert!(!c[0].1);
+        assert_eq!(chunks(&[]).collect::<Vec<_>>(), vec![(&[][..], true)]);
+        let l = uri_list(&["/a b", "/etc/motd"]);
+        assert_eq!(parse_uri_list(&l), vec!["/a b", "/etc/motd"]);
+        assert_eq!(parse_uri_list("# c\nhttp://x\nfile:///t"), vec!["/t"]);
+    }
+
+    #[test]
     fn round_trip_every_message() {
         let all = vec![
             Msg::Hello { version: 1 },
@@ -731,6 +985,46 @@ mod tests {
                 pixels: vec![1, 2, 3, 4],
             },
             Msg::FrameDone { id: 1 },
+            Msg::ClipOffer {
+                sel: selection::PRIMARY,
+                mime: String::from(mime::TEXT),
+                chunk: b"hello".to_vec(),
+                last: true,
+            },
+            Msg::ClipRequest { sel: 0, serial: 9 },
+            Msg::StartDrag {
+                id: 2,
+                mime: String::from(mime::URI_LIST),
+                chunk: b"file:///etc/motd\r\n".to_vec(),
+                last: false,
+            },
+            Msg::ClipData {
+                sel: 0,
+                serial: 9,
+                mime: String::new(),
+                chunk: Vec::new(),
+                last: true,
+            },
+            Msg::ClipLost { sel: 1 },
+            Msg::DragOver {
+                id: 3,
+                x: -4,
+                y: 7,
+                mime: String::from(mime::TEXT),
+            },
+            Msg::DragLeave { id: 3 },
+            Msg::DropData {
+                id: 3,
+                x: 1,
+                y: 2,
+                mime: String::from(mime::TEXT),
+                chunk: b"x".to_vec(),
+                last: true,
+            },
+            Msg::DragEnded {
+                id: 2,
+                dropped: true,
+            },
             Msg::SetBuffer {
                 id: 1,
                 w: 10,

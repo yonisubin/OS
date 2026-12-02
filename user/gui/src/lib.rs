@@ -25,7 +25,7 @@ use alloc::vec::Vec;
 use gfx::{Canvas, Rect};
 use ulib::shm::SharedMem;
 use ulib::sys::{self, Errno, SysResult};
-pub use wsproto::{flags, Msg};
+pub use wsproto::{flags, mime, selection, Msg};
 
 /// A connection to the window server.
 pub struct Display {
@@ -36,6 +36,46 @@ pub struct Display {
     pub height: u32,
     next_id: u32,
     closed: bool,
+    /// Chunks of a `ClipData` / `DropData` still arriving.
+    clip_buf: Vec<u8>,
+    drop_buf: Vec<u8>,
+}
+
+/// Sends messages that may not fit the socket buffer, waiting as needed.
+fn send_big(sock: &UnixStream, msgs: impl Iterator<Item = Msg>) -> SysResult<()> {
+    sock.set_nonblocking(false)?;
+    let mut r = Ok(());
+    for m in msgs {
+        r = send(sock, &m, None);
+        if r.is_err() {
+            break;
+        }
+    }
+    let _ = sock.set_nonblocking(true);
+    r
+}
+
+static SERIAL: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(1);
+
+/// Offers `data` as the contents of selection `sel` (`selection::*`).
+fn set_selection(sock: &UnixStream, sel: u8, mime: &str, data: &[u8]) -> SysResult<()> {
+    let data = &data[..data.len().min(wsproto::MAX_TRANSFER)];
+    send_big(
+        sock,
+        wsproto::chunks(data).map(|(chunk, last)| Msg::ClipOffer {
+            sel,
+            mime: String::from(mime),
+            chunk: chunk.to_vec(),
+            last,
+        }),
+    )
+}
+
+/// Asks for selection `sel`; the answer is a `ClipData` with this serial.
+fn request_selection(sock: &UnixStream, sel: u8) -> SysResult<u32> {
+    let serial = SERIAL.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+    send(sock, &Msg::ClipRequest { sel, serial }, None)?;
+    Ok(serial)
 }
 
 fn send(sock: &UnixStream, m: &Msg, fd: Option<i32>) -> SysResult<()> {
@@ -67,6 +107,8 @@ impl Display {
             height: 0,
             next_id: 1,
             closed: false,
+            clip_buf: Vec::new(),
+            drop_buf: Vec::new(),
         };
         d.send(&Msg::Hello {
             version: wsproto::VERSION,
@@ -100,14 +142,91 @@ impl Display {
         self.closed
     }
 
+    /// The next complete message (clipboard and drop data reassembled).
     fn decode(&mut self) -> Option<Msg> {
-        match self.dec.next_msg()? {
-            Ok(m) => Some(m),
-            Err(_) => {
-                self.closed = true;
-                None
+        loop {
+            let m = match self.dec.next_msg()? {
+                Ok(m) => m,
+                Err(_) => {
+                    self.closed = true;
+                    return None;
+                }
+            };
+            let (buf, chunk, last) = match &m {
+                Msg::ClipData { chunk, last, .. } => (&mut self.clip_buf, chunk, *last),
+                Msg::DropData { chunk, last, .. } => (&mut self.drop_buf, chunk, *last),
+                _ => return Some(m),
+            };
+            if buf.len() + chunk.len() <= wsproto::MAX_TRANSFER {
+                buf.extend_from_slice(chunk);
             }
+            if !last {
+                continue;
+            }
+            let data = core::mem::take(buf);
+            return Some(match m {
+                Msg::ClipData {
+                    sel, serial, mime, ..
+                } => Msg::ClipData {
+                    sel,
+                    serial,
+                    mime,
+                    chunk: data,
+                    last: true,
+                },
+                Msg::DropData { id, x, y, mime, .. } => Msg::DropData {
+                    id,
+                    x,
+                    y,
+                    mime,
+                    chunk: data,
+                    last: true,
+                },
+                other => other,
+            });
         }
+    }
+
+    /// Sets the clipboard (`selection::CLIPBOARD`) or primary selection.
+    pub fn set_selection(&self, sel: u8, mime: &str, data: &[u8]) -> SysResult<()> {
+        set_selection(&self.sock, sel, mime, data)
+    }
+
+    /// Asks for a selection's contents: a `ClipData` event with the
+    /// returned serial follows.
+    pub fn request_selection(&self, sel: u8) -> SysResult<u32> {
+        request_selection(&self.sock, sel)
+    }
+
+    /// Reads a selection, waiting for the answer: (mime, data). Other
+    /// events that arrive meanwhile stay queued.
+    pub fn read_selection(&mut self, sel: u8) -> SysResult<(String, Vec<u8>)> {
+        let serial = self.request_selection(sel)?;
+        let mut held = VecDeque::new();
+        let r = loop {
+            while let Some(m) = self.next_event() {
+                match m {
+                    Msg::ClipData {
+                        serial: s,
+                        mime,
+                        chunk,
+                        ..
+                    } if s == serial => {
+                        held.extend(self.queue.drain(..));
+                        self.queue = held;
+                        return Ok((mime, chunk));
+                    }
+                    other => held.push_back(other),
+                }
+            }
+            if self.closed {
+                break Err(Errno(abi::errno::ECONNRESET));
+            }
+            let _ = self.fill(true);
+        };
+        held.extend(self.queue.drain(..));
+        self.queue = held;
+        r
     }
 
     /// Reads what the socket has (waiting first if `block`).
@@ -282,6 +401,32 @@ impl Window {
 
     pub fn present_all(&self) {
         self.present(&[self.bounds()]);
+    }
+
+    /// See `Display::set_selection`.
+    pub fn set_selection(&self, sel: u8, mime: &str, data: &[u8]) -> SysResult<()> {
+        set_selection(&self.sock, sel, mime, data)
+    }
+
+    /// See `Display::request_selection`.
+    pub fn request_selection(&self, sel: u8) -> SysResult<u32> {
+        request_selection(&self.sock, sel)
+    }
+
+    /// While a mouse button is held on this window: drags `data` to
+    /// another window (`DropData` there, `DragEnded` here).
+    pub fn start_drag(&self, mime: &str, data: &[u8]) -> SysResult<()> {
+        let data = &data[..data.len().min(wsproto::MAX_TRANSFER)];
+        let id = self.id;
+        send_big(
+            &self.sock,
+            wsproto::chunks(data).map(|(chunk, last)| Msg::StartDrag {
+                id,
+                mime: String::from(mime),
+                chunk: chunk.to_vec(),
+                last,
+            }),
+        )
     }
 
     /// New size (after a `Configure`): reallocates the pixels. The caller

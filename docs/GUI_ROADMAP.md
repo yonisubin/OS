@@ -1,6 +1,6 @@
 # Rux32 desktop, phase 2: everything a complete OS GUI still needs
 
-**Progress:** G8 is done (protocol v2, `crates/ui`, `gui::uiwin`, `gui::dialogs`, the widget gallery; About and Image Viewer use the new toolkit).
+**Progress:** G8 is done (protocol v2, `crates/ui`, `gui::uiwin`, `gui::dialogs`, the widget gallery; About and Image Viewer use the new toolkit). G9 is done (clipboard and primary selection, drag and drop, `clip`; Files and Text Editor moved to the toolkit). The browser and rux-emu clipboard bridges move to G20, with the other front-end work.
 
 ## Context
 

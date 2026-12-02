@@ -44,7 +44,77 @@ struct Client {
     fds: VecDeque<File>,
     dead: bool,
     panel: bool,
+    /// Bytes not yet written to the socket (`out[sent..]`).
+    out: Vec<u8>,
+    sent: usize,
+    /// Selection data being received: (selection, mime, bytes).
+    offer: Option<(u8, String, Vec<u8>)>,
+    /// Drag data being received: (window id, mime, bytes).
+    drag_offer: Option<(u32, String, Vec<u8>)>,
 }
+
+impl Client {
+    fn new(sock: UnixStream) -> Client {
+        Client {
+            sock,
+            dec: wsproto::Decoder::new(),
+            fds: VecDeque::new(),
+            dead: false,
+            panel: false,
+            out: Vec::new(),
+            sent: 0,
+            offer: None,
+            drag_offer: None,
+        }
+    }
+
+    fn pending(&self) -> bool {
+        self.sent < self.out.len()
+    }
+
+    /// Writes as much queued output as the socket takes.
+    fn flush(&mut self) {
+        while self.pending() {
+            match self.sock.send(&self.out[self.sent..], &[]) {
+                Ok(0) => break,
+                Ok(n) => self.sent += n,
+                Err(e) if e.0 == abi::errno::EAGAIN => break,
+                Err(_) => {
+                    self.dead = true;
+                    break;
+                }
+            }
+        }
+        if !self.pending() {
+            self.out.clear();
+            self.sent = 0;
+        } else if self.sent > 1 << 20 {
+            self.out.drain(..self.sent);
+            self.sent = 0;
+        }
+    }
+}
+
+/// A clipboard or primary selection (kept after its owner exits).
+#[derive(Default)]
+struct Selection {
+    mime: String,
+    data: Vec<u8>,
+    owner: Option<usize>,
+}
+
+/// Data being dragged between windows.
+struct Dnd {
+    src_client: usize,
+    src_id: u32,
+    mime: String,
+    data: Vec<u8>,
+    /// Window under the pointer.
+    over: Option<u32>,
+}
+
+/// A client whose output backs up beyond this is dropped.
+const MAX_QUEUED: usize = 2 * wsproto::MAX_TRANSFER;
 
 struct Win {
     wid: u32,
@@ -234,6 +304,9 @@ struct Server {
     cascade: i32,
     /// Hardware cursor shape currently shown.
     cursor_shape: u8,
+    /// Clipboard and primary selection.
+    sel: [Selection; 2],
+    dnd: Option<Dnd>,
 }
 
 fn mods_now(s: &Server) -> u8 {
@@ -270,19 +343,167 @@ impl Server {
         Rect::new(0, 0, self.sw, self.sh - if panel { PANEL_H } else { 0 })
     }
 
+    /// Queues a message for a client and writes what the socket takes.
     fn send(&mut self, client: usize, m: &Msg) {
         if let Some(Some(c)) = self.clients.get_mut(client) {
-            let bytes = wsproto::encode(m);
-            match c.sock.send(&bytes, &[]) {
-                Ok(n) if n == bytes.len() => {}
-                Ok(_) => {
-                    // A partial message would corrupt the stream.
-                    c.dead = true;
-                }
-                Err(e) if e.0 == abi::errno::EAGAIN => {} // client not reading: drop
-                Err(_) => c.dead = true,
+            if c.dead {
+                return;
+            }
+            c.out.extend_from_slice(&wsproto::encode(m));
+            c.flush();
+            if c.out.len() - c.sent > MAX_QUEUED {
+                // Not reading at all: give up on it.
+                c.dead = true;
             }
         }
+    }
+
+    /// Sends `data` as a series of chunked messages.
+    fn send_chunks(&mut self, client: usize, data: &[u8], mut f: impl FnMut(Vec<u8>, bool) -> Msg) {
+        for (chunk, last) in wsproto::chunks(data) {
+            let m = f(chunk.to_vec(), last);
+            self.send(client, &m);
+        }
+    }
+
+    // ---- clipboard and drag and drop ----
+
+    fn clip_offer(&mut self, ci: usize, sel: u8, mime: String, chunk: Vec<u8>, last: bool) {
+        let sel = sel.min(1);
+        let Some(c) = self.clients[ci].as_mut() else {
+            return;
+        };
+        let o = c.offer.get_or_insert_with(|| (sel, mime, Vec::new()));
+        if o.2.len() + chunk.len() > wsproto::MAX_TRANSFER {
+            c.offer = None;
+            return;
+        }
+        o.2.extend_from_slice(&chunk);
+        if !last {
+            return;
+        }
+        let Some((sel, mime, data)) = c.offer.take() else {
+            return;
+        };
+        let old = self.sel[sel as usize].owner.replace(ci);
+        self.sel[sel as usize].mime = mime;
+        self.sel[sel as usize].data = data;
+        if let Some(o) = old.filter(|&o| o != ci) {
+            self.send(o, &Msg::ClipLost { sel });
+        }
+    }
+
+    fn clip_request(&mut self, ci: usize, sel: u8, serial: u32) {
+        let s = &self.sel[sel.min(1) as usize];
+        let (mime, data) = (
+            s.mime.clone(),
+            core::mem::take(&mut self.sel[sel.min(1) as usize].data),
+        );
+        self.send_chunks(ci, &data, |chunk, last| Msg::ClipData {
+            sel,
+            serial,
+            mime: mime.clone(),
+            chunk,
+            last,
+        });
+        self.sel[sel.min(1) as usize].data = data;
+    }
+
+    fn drag_offer(&mut self, ci: usize, id: u32, mime: String, chunk: Vec<u8>, last: bool) {
+        let Some(c) = self.clients[ci].as_mut() else {
+            return;
+        };
+        let o = c.drag_offer.get_or_insert_with(|| (id, mime, Vec::new()));
+        if o.2.len() + chunk.len() > wsproto::MAX_TRANSFER {
+            c.drag_offer = None;
+            self.send(ci, &Msg::DragEnded { id, dropped: false });
+            return;
+        }
+        o.2.extend_from_slice(&chunk);
+        if !last {
+            return;
+        }
+        let Some((id, mime, data)) = c.drag_offer.take() else {
+            return;
+        };
+        // Only while a button is held on one of the client's windows.
+        let src = self
+            .grab
+            .and_then(|g| self.win(g))
+            .filter(|w| w.client == ci);
+        if self.buttons == 0 || src.is_none() || self.dnd.is_some() {
+            self.send(ci, &Msg::DragEnded { id, dropped: false });
+            return;
+        }
+        if let Some(g) = self.grab.take() {
+            self.pointer_event(g, pointer::LEAVE, 0, 0);
+        }
+        self.hover = None;
+        self.dnd = Some(Dnd {
+            src_client: ci,
+            src_id: id,
+            mime,
+            data,
+            over: None,
+        });
+        self.pending_move = true;
+    }
+
+    /// Follows the pointer during a drag.
+    fn dnd_motion(&mut self) {
+        let Some(d) = &self.dnd else { return };
+        let (old, mime) = (d.over, d.mime.clone());
+        let over = match self.hit(self.cx, self.cy) {
+            Some((w, Part::Content)) => Some(w),
+            _ => None,
+        };
+        if old != over {
+            if let Some(o) = old {
+                self.send_win(o, |id| Msg::DragLeave { id });
+            }
+        }
+        if let Some(w) = over {
+            let (x, y) = self.local(w, self.cx, self.cy);
+            self.send_win(w, |id| Msg::DragOver { id, x, y, mime });
+        }
+        if let Some(d) = &mut self.dnd {
+            d.over = over;
+        }
+        self.update_cursor(None);
+    }
+
+    /// Ends the drag: drops the data (or cancels).
+    fn dnd_finish(&mut self, drop: bool) {
+        let Some(d) = self.dnd.take() else { return };
+        let mut dropped = false;
+        if let Some(w) = d.over {
+            if drop {
+                let (x, y) = self.local(w, self.cx, self.cy);
+                if let Some(win) = self.win(w) {
+                    let (client, cid) = (win.client, win.cid);
+                    let mime = d.mime.clone();
+                    self.send_chunks(client, &d.data, |chunk, last| Msg::DropData {
+                        id: cid,
+                        x,
+                        y,
+                        mime: mime.clone(),
+                        chunk,
+                        last,
+                    });
+                    dropped = true;
+                }
+            } else {
+                self.send_win(w, |id| Msg::DragLeave { id });
+            }
+        }
+        self.send(
+            d.src_client,
+            &Msg::DragEnded {
+                id: d.src_id,
+                dropped,
+            },
+        );
+        self.pending_move = true;
     }
 
     fn send_win(&mut self, wid: u32, f: impl FnOnce(u32) -> Msg) {
@@ -542,6 +763,13 @@ impl Server {
     fn update_cursor(&mut self, under: Option<(u32, Part)>) {
         use wsproto::cursor as cur;
         let shape = match (&self.drag, under) {
+            _ if self.dnd.is_some() => {
+                if self.dnd.as_ref().is_some_and(|d| d.over.is_some()) {
+                    cur::HAND
+                } else {
+                    cur::CROSSHAIR
+                }
+            }
             (Some(d), _) => match d.kind {
                 DragKind::Move => cur::MOVE,
                 DragKind::Resize => cur::RESIZE_DIAG,
@@ -670,6 +898,9 @@ impl Server {
             return;
         }
         self.pending_move = false;
+        if self.dnd.is_some() {
+            return self.dnd_motion();
+        }
         let under = self.hit(self.cx, self.cy);
         self.update_cursor(under);
         let hot = under.filter(|(_, p)| matches!(p, Part::Close | Part::Maximize | Part::Minimize));
@@ -702,6 +933,12 @@ impl Server {
             self.buttons |= button;
         } else {
             self.buttons &= !button;
+        }
+        if self.dnd.is_some() {
+            if !down && self.buttons == 0 {
+                self.dnd_finish(true);
+            }
+            return;
         }
         if !down {
             if let Some(d) = self.drag.take() {
@@ -824,6 +1061,12 @@ impl Server {
 
     fn on_key(&mut self, code: u16, value: i32) {
         let down = value != 0;
+        if self.dnd.is_some() {
+            if code == key::ESC && value == 1 {
+                self.dnd_finish(false);
+            }
+            return;
+        }
         match code {
             key::LEFTSHIFT | key::RIGHTSHIFT => self.shift = down,
             key::LEFTCTRL | key::RIGHTCTRL => self.ctrl = down,
@@ -1013,6 +1256,19 @@ impl Server {
                     self.remove_window(wid);
                 }
             }
+            Msg::ClipOffer {
+                sel,
+                mime,
+                chunk,
+                last,
+            } => self.clip_offer(ci, sel, mime, chunk, last),
+            Msg::ClipRequest { sel, serial } => self.clip_request(ci, sel, serial),
+            Msg::StartDrag {
+                id,
+                mime,
+                chunk,
+                last,
+            } => self.drag_offer(ci, id, mime, chunk, last),
             Msg::SetCursor { id, shape } => {
                 if let Some(w) = self.wins.iter_mut().find(|x| x.client == ci && x.cid == id) {
                     w.cursor = shape.min(wsproto::cursor::COUNT - 1);
@@ -1097,6 +1353,14 @@ impl Server {
                     .collect();
                 for wid in wids {
                     self.remove_window(wid);
+                }
+                for s in &mut self.sel {
+                    if s.owner == Some(ci) {
+                        s.owner = None; // the data stays
+                    }
+                }
+                if self.dnd.as_ref().is_some_and(|d| d.src_client == ci) {
+                    self.dnd_finish(false);
                 }
                 self.clients[ci] = None;
             }
@@ -1328,6 +1592,8 @@ pub fn main() -> i32 {
         title_clicks: gui::widgets::ClickTracker::default(),
         cascade: 0,
         cursor_shape: wsproto::cursor::ARROW,
+        sel: Default::default(),
+        dnd: None,
     };
     s.damage.add(Rect::new(0, 0, sw, sh));
     s.compose();
@@ -1357,9 +1623,10 @@ pub fn main() -> i32 {
         let mut order = Vec::new();
         for (i, c) in s.clients.iter().enumerate() {
             if let Some(c) = c {
+                let out = if c.pending() { abi::poll::POLLOUT } else { 0 };
                 set.push(abi::poll::PollFd {
                     fd: c.sock.fd(),
-                    events: abi::poll::POLLIN,
+                    events: abi::poll::POLLIN | out,
                     revents: 0,
                 });
                 order.push(i);
@@ -1371,13 +1638,7 @@ pub fn main() -> i32 {
         if set[0].revents != 0 {
             while let Ok(sock) = listener.accept(true) {
                 let _ = sock.set_nonblocking(true);
-                let c = Client {
-                    sock,
-                    dec: wsproto::Decoder::new(),
-                    fds: VecDeque::new(),
-                    dead: false,
-                    panel: false,
-                };
+                let c = Client::new(sock);
                 match s.clients.iter().position(|c| c.is_none()) {
                     Some(i) => s.clients[i] = Some(c),
                     None => s.clients.push(Some(c)),
@@ -1448,7 +1709,13 @@ pub fn main() -> i32 {
         }
         // Client messages.
         for (k, &ci) in order.iter().enumerate() {
-            if set[client_base + k].revents != 0 {
+            let r = set[client_base + k].revents;
+            if r & abi::poll::POLLOUT != 0 {
+                if let Some(c) = s.clients[ci].as_mut() {
+                    c.flush();
+                }
+            }
+            if r & !abi::poll::POLLOUT != 0 {
                 s.read_client(ci);
             }
         }

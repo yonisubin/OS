@@ -2,6 +2,11 @@
 //! shows it with VT100/ANSI emulation (`vt` crate), with scrollback
 //! (wheel or Shift+PageUp/PageDown).
 //!
+//! Select text with the mouse (double-click selects a word): it becomes
+//! the primary selection, which a middle click pastes. Ctrl+Shift+C and
+//! Ctrl+Shift+V copy to and paste from the clipboard. Text or files
+//! dropped on the window are typed in (files as quoted paths).
+//!
 //!   term [program [args...]]
 //! Without a program it runs a login shell (`login -f $GUI_USER` when
 //! the window server was started for a user, otherwise `sh`).
@@ -19,7 +24,13 @@ use gui::{flags, Display, Msg, Window};
 use ulib::fs::File;
 use ulib::prelude::*;
 use vt::{Color, Terminal};
-use wsproto::{modifiers, pointer};
+use wsproto::{button, mime, modifiers, pointer, selection};
+
+/// A position in the terminal's text: line (scrollback first, then the
+/// screen) and column.
+type Pos = (usize, usize);
+
+const SELECTION_BG: Rgb = gfx::rgb(0x26, 0x4f, 0x78);
 
 const CW: i32 = 8;
 const CH: i32 = 16;
@@ -106,6 +117,12 @@ struct Term {
     view_back: usize,
     focused: bool,
     title: String,
+    /// Selection anchor and end (absolute positions).
+    sel: Option<(Pos, Pos)>,
+    selecting: bool,
+    clicks: gui::widgets::ClickTracker,
+    /// Serials of clipboard requests to paste when they arrive.
+    pastes: Vec<u32>,
 }
 
 impl Term {
@@ -132,6 +149,141 @@ impl Term {
         }
     }
 
+    /// Absolute line of screen row `y` in the current view.
+    fn abs_line(&self, y: usize) -> usize {
+        let sb = self.vt.scrollback.len();
+        sb - self.view_back.min(sb) + y
+    }
+
+    /// Cells of an absolute line.
+    fn line_cells(&self, line: usize) -> Vec<vt::Cell> {
+        let sb = self.vt.scrollback.len();
+        if line < sb {
+            self.vt.scrollback[line].clone()
+        } else {
+            (0..self.vt.cols)
+                .map(|x| self.vt.cell(x, line - sb))
+                .collect()
+        }
+    }
+
+    /// Selection as an ordered (start, end) with `end` exclusive.
+    fn sel_range(&self) -> Option<(Pos, Pos)> {
+        let (a, b) = self.sel?;
+        let (s, e) = if a <= b { (a, b) } else { (b, a) };
+        (s != e).then_some((s, e))
+    }
+
+    fn selected(&self, line: usize, col: usize) -> bool {
+        self.sel_range()
+            .is_some_and(|(s, e)| (line, col) >= s && (line, col) < e)
+    }
+
+    /// The selected text (trailing blanks of lines removed).
+    fn selection_text(&self) -> String {
+        let Some((s, e)) = self.sel_range() else {
+            return String::new();
+        };
+        let mut out = String::new();
+        for line in s.0..=e.0 {
+            let cells = self.line_cells(line);
+            let from = if line == s.0 { s.1 } else { 0 };
+            let to = if line == e.0 {
+                e.1.min(cells.len())
+            } else {
+                cells.len()
+            };
+            let text: String = cells
+                .get(from..to)
+                .unwrap_or(&[])
+                .iter()
+                .map(|c| c.ch)
+                .collect();
+            out.push_str(text.trim_end());
+            if line != e.0 {
+                out.push('\n');
+            }
+        }
+        out
+    }
+
+    /// Position under window pixel (x, y).
+    fn pos_at(&self, x: i32, y: i32) -> Pos {
+        let col = ((x - PAD + CW / 2) / CW).clamp(0, self.vt.cols as i32) as usize;
+        let row = ((y - PAD) / CH).clamp(0, self.vt.rows as i32 - 1) as usize;
+        (self.abs_line(row), col)
+    }
+
+    /// Selects the word at `p`.
+    fn select_word(&mut self, p: Pos) {
+        let cells = self.line_cells(p.0);
+        let word = |i: usize| cells.get(i).is_some_and(|c| !c.ch.is_whitespace());
+        let col = p.1.min(cells.len().saturating_sub(1));
+        if !word(col) {
+            return;
+        }
+        let mut a = col;
+        while a > 0 && word(a - 1) {
+            a -= 1;
+        }
+        let mut b = col;
+        while word(b) {
+            b += 1;
+        }
+        self.sel = Some(((p.0, a), (p.0, b)));
+    }
+
+    /// Types text into the program (newlines as Enter).
+    fn paste(&self, text: &str) {
+        self.send(text.replace("\r\n", "\r").replace('\n', "\r").as_bytes());
+    }
+
+    fn mouse(&mut self, kind: u8, x: i32, y: i32, btn: u16, buttons: u16) -> bool {
+        match kind {
+            pointer::DOWN if btn == button::LEFT => {
+                let p = self.pos_at(x, y);
+                if self.clicks.press(x, y) {
+                    self.select_word(p);
+                    self.selecting = false;
+                    self.publish();
+                } else {
+                    self.sel = Some((p, p));
+                    self.selecting = true;
+                }
+                true
+            }
+            pointer::MOVE if self.selecting && buttons & button::LEFT != 0 => {
+                let p = self.pos_at(x, y);
+                if let Some((a, _)) = self.sel {
+                    self.sel = Some((a, p));
+                }
+                true
+            }
+            pointer::UP if btn == button::LEFT && self.selecting => {
+                self.selecting = false;
+                self.publish();
+                true
+            }
+            pointer::DOWN if btn == button::MIDDLE => {
+                if let Ok(s) = self.win.request_selection(selection::PRIMARY) {
+                    self.pastes.push(s);
+                }
+                false
+            }
+            _ => false,
+        }
+    }
+
+    /// Makes the selection the primary selection.
+    fn publish(&self) {
+        let t = self.selection_text();
+        if !t.is_empty() {
+            let _ = self
+                .win
+                .set_selection(selection::PRIMARY, mime::TEXT, t.as_bytes());
+        }
+    }
+
     fn draw(&mut self, full: bool) {
         let (w, h) = (self.win.width as i32, self.win.height as i32);
         let rows = self.vt.rows;
@@ -141,6 +293,12 @@ impl Term {
             .collect();
         let lines: Vec<Option<Vec<vt::Cell>>> = (0..rows)
             .map(|y| dirty[y].then(|| self.row_cells(y)))
+            .collect();
+        let sel: Vec<Vec<bool>> = (0..rows)
+            .map(|y| {
+                let line = self.abs_line(y);
+                (0..self.vt.cols).map(|x| self.selected(line, x)).collect()
+            })
             .collect();
         let (cx, cy) = (self.vt.cx, self.vt.cy);
         let show_cursor = self.vt.cursor_visible && !viewing_back;
@@ -167,6 +325,9 @@ impl Term {
                     let is_cursor = show_cursor && x == cx && y == cy;
                     if cell.attr.inverse != (is_cursor && focused) {
                         core::mem::swap(&mut fg, &mut bg);
+                    }
+                    if sel[y].get(x) == Some(&true) {
+                        bg = SELECTION_BG;
                     }
                     if is_cursor && focused && cell.attr.inverse {
                         bg = gfx::rgb(0x58, 0xa6, 0xff);
@@ -220,6 +381,20 @@ impl Term {
         let ctrl = mods & modifiers::CTRL != 0;
         let shift = mods & modifiers::SHIFT != 0;
         let alt = mods & modifiers::ALT != 0;
+        // Clipboard: Ctrl+Shift+C / Ctrl+Shift+V.
+        if ctrl && shift && (code == 46 || code == 47) {
+            if code == 46 {
+                let t = self.selection_text();
+                if !t.is_empty() {
+                    let _ = self
+                        .win
+                        .set_selection(selection::CLIPBOARD, mime::TEXT, t.as_bytes());
+                }
+            } else if let Ok(s) = self.win.request_selection(selection::CLIPBOARD) {
+                self.pastes.push(s);
+            }
+            return;
+        }
         // Scrollback navigation.
         if shift && (code == key::PAGEUP || code == key::PAGEDOWN) {
             let page = self.vt.rows / 2;
@@ -308,6 +483,17 @@ impl Term {
     }
 }
 
+/// Quotes a path for the shell when it needs it.
+fn shell_quote(p: &str) -> String {
+    if p.chars()
+        .all(|c| c.is_ascii_alphanumeric() || "/._-+,:@%".contains(c))
+    {
+        String::from(p)
+    } else {
+        format!("'{}'", p.replace('\'', "'\\''"))
+    }
+}
+
 #[no_mangle]
 pub fn main() -> i32 {
     let _ = ulib::signal::signal(abi::signal::SIGPIPE, ulib::signal::Handler::Ignore);
@@ -361,7 +547,12 @@ pub fn main() -> i32 {
         view_back: 0,
         focused: true,
         title: String::from("Terminal"),
+        sel: None,
+        selecting: false,
+        clicks: Default::default(),
+        pastes: Vec::new(),
     };
+    t.win.set_cursor(wsproto::cursor::IBEAM);
     t.draw(true);
     let mfd = t.master.fd();
     loop {
@@ -371,8 +562,13 @@ pub fn main() -> i32 {
             return 0;
         }
         let mut changed = false;
-        if r.fds.contains(&mfd) {
-            changed |= t.pump();
+        if r.fds.contains(&mfd) && t.pump() {
+            changed = true;
+            // New output moves text under a selection: drop it.
+            if t.sel.is_some() && !t.selecting {
+                t.sel = None;
+                t.draw(true);
+            }
         }
         while let Some(m) = d.next_event() {
             match m {
@@ -404,6 +600,43 @@ pub fn main() -> i32 {
                     ch,
                     ..
                 } if state != 0 => t.key(code, modifiers, ch),
+                Msg::Pointer {
+                    kind,
+                    x,
+                    y,
+                    button,
+                    buttons,
+                    ..
+                } if kind != pointer::WHEEL => {
+                    if t.mouse(kind, x, y, button, buttons) {
+                        t.draw(true);
+                    }
+                }
+                Msg::ClipData {
+                    serial,
+                    mime,
+                    chunk,
+                    ..
+                } => {
+                    if let Some(i) = t.pastes.iter().position(|s| *s == serial) {
+                        t.pastes.remove(i);
+                        if let Some(text) = gui::uiwin::clip_text(&mime, &chunk) {
+                            t.paste(&text);
+                        }
+                    }
+                }
+                Msg::DropData { mime, chunk, .. } => {
+                    let text = if mime == wsproto::mime::URI_LIST {
+                        let paths = wsproto::parse_uri_list(&String::from_utf8_lossy(&chunk));
+                        let quoted: Vec<String> = paths.iter().map(|p| shell_quote(p)).collect();
+                        Some(quoted.join(" "))
+                    } else {
+                        gui::uiwin::clip_text(&mime, &chunk)
+                    };
+                    if let Some(text) = text {
+                        t.paste(&text);
+                    }
+                }
                 Msg::Pointer {
                     kind: pointer::WHEEL,
                     wheel,

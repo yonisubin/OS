@@ -19,6 +19,12 @@ The design and milestones (G1–G7) are in [GUI_PLAN.md](GUI_PLAN.md); what come
 - **Keyboard:**
   - Alt+Tab switches windows and Alt+F4 closes the focused one.
   - Ctrl+Alt+T opens a terminal. The Windows/Meta key opens the menu.
+- **Clipboard:**
+  - Ctrl+C, Ctrl+X and Ctrl+V copy, cut and paste in text fields and editors; in terminals use Ctrl+Shift+C and Ctrl+Shift+V.
+  - Selecting text with the mouse makes it the *primary selection*; a middle click pastes it.
+  - The clipboard keeps its contents when the program that copied them exits.
+  - From the shell: `echo hi | clip` copies, `clip -o` prints the clipboard, and `-p` uses the primary selection instead.
+- **Drag and drop:** drag files from Files onto Image Viewer or Text Editor to open them, onto a terminal to type their paths, onto text fields to insert the paths, or onto another Files window to copy them there. Esc cancels a drag.
 - **Terminals** log in as the boot's autologin user (`cargo xtask run` and the tests use `root`, the browser uses `user`). Without autologin, they show a login prompt.
 - **Browser:** the page switches to the **Screen** view when the desktop starts. The **Terminal** button switches back to the serial console. On phones:
   - tap to click, drag to drag, and long-press to right-click;
@@ -28,9 +34,10 @@ The design and milestones (G1–G7) are in [GUI_PLAN.md](GUI_PLAN.md); what come
 
 | Program | What it does |
 |---|---|
-| `term` | Terminal emulator (VT100/xterm subset: colours, scroll regions, alternate screen). Scroll back with the wheel or Shift+PageUp/PageDown. `term prog args` runs a program instead of a shell. |
-| `files` | File manager. Double-click opens folders, shows images in `imgview`, edits text in `textpad` and runs programs in `term`. Backspace goes up a folder. |
-| `textpad` | Text editor with line numbers and auto-indent. Ctrl+S saves, Ctrl+O opens, Ctrl+N starts a new file. |
+| `term` | Terminal emulator (VT100/xterm subset: colours, scroll regions, alternate screen). Scroll back with the wheel or Shift+PageUp/PageDown. Mouse selection, Ctrl+Shift+C/V, middle-click paste, dropped files become quoted paths. `term prog args` runs a program instead of a shell. |
+| `files` | File manager. Double-click opens folders, shows images in `imgview`, edits text in `textpad` and runs programs in `term`. Backspace goes up a folder. Drag files out; files dropped on it are copied into the folder. |
+| `textpad` | Text editor with line numbers, auto-indent, mouse selection, undo/redo and the clipboard. Ctrl+N, Ctrl+O, Ctrl+S; asks before discarding changes. |
+| `clip` | The clipboard from the shell: `clip` copies standard input, `clip -o` prints. |
 | `sysmon` | CPU and memory graphs, load average and the process list (from `/proc`). **End process** sends SIGTERM. |
 | `imgview` | Shows PPM, PGM and BMP images scaled to fit. Try `/usr/share/images/hills.ppm`. |
 | `life` | Conway's Game of Life. Click cells to toggle them. Space pauses, N steps, R randomizes, C clears. |
@@ -116,6 +123,19 @@ The block device is slot 0 and the network card slot 1. QEMU fills virtio slots 
 - **Pointer shapes:** arrow, I-beam, hand, resize (horizontal, vertical, diagonal), busy, move and crosshair (`wsproto::cursor`, images in `gui::cursor`). wsd shows the window's shape over its content and resize or move shapes over frames and during drags.
 - **Size limits** for user resizing and maximizing, and **window icons** (ARGB, up to 32×32), shown in the panel.
 
+**Version 3** (G9) added the clipboard and drag and drop:
+
+| Direction | Messages |
+|---|---|
+| client → server | `ClipOffer{sel,mime,chunk,last}`, `ClipRequest{sel,serial}`, `StartDrag{id,mime,chunk,last}` |
+| server → client | `ClipData{sel,serial,mime,chunk,last}`, `ClipLost{sel}`, `DragOver{id,x,y,mime}`, `DragLeave{id}`, `DropData{id,x,y,mime,chunk,last}`, `DragEnded{id,dropped}` |
+
+- **Selections:** `CLIPBOARD` (Ctrl+C/V) and `PRIMARY` (mouse selection, middle click). wsd stores the last offer, so data outlives its owner.
+- **Types:** `text/plain`, and `text/uri-list` (`file://` lines) for files.
+- **Chunks:** data travels in chunks of at most 60 KiB, up to 16 MiB in all. `gui::Display` puts the chunks back together, so programs see one `ClipData` or `DropData`.
+- **Queueing:** wsd queues output per client and writes it as the socket drains, so large transfers are never cut short. A client that stops reading entirely is dropped.
+- **Dragging:** a client may start a drag only while a mouse button is held on one of its windows. wsd then follows the pointer and tells windows when the drag is over them. Releasing the button drops the data on the window under the pointer; Esc cancels.
+
 **Window flags:**
 - `DECORATED`: server-drawn title bar and border.
 - `RESIZABLE`.
@@ -149,7 +169,8 @@ Pointer coordinates are relative to the window's content area. Key events carry 
   - **Events:** focus chain (Tab, Shift+Tab), per-window shortcuts, hover and pressed states, pointer capture, double and triple clicks, tooltips.
   - **Painting:** only widgets that changed are repainted, and only their rectangles are presented.
   - **Widgets:** Label, Button (primary, flat, icon, toggle), CheckBox, RadioGroup, Switch, Slider, SpinBox, ProgressBar, ComboBox, TextField (placeholder, password), TextArea (line numbers, highlighting), ListView, TreeView, TableView (sortable), Tabs, MenuBar, context menus, toolbars, StatusBar, Separator, GroupBox, ImageView, DrawArea.
-  - **Text editing** (`ui::text::TextBuf`, shared by TextField and TextArea): selection with the mouse, Shift+arrows, words and lines; undo and redo; Ctrl+arrows; Home/End; insert and overwrite. Ctrl+C/X/V copy within the program until the system clipboard (G9).
+  - **Text editing** (`ui::text::TextBuf`, shared by TextField and TextArea): selection with the mouse, Shift+arrows, words and lines; undo and redo; Ctrl+arrows; Home/End; insert and overwrite.
+  - **Clipboard and drag and drop:** text widgets emit `Copy`, `PasteRequest`, `Selection` (primary) and `PastePrimary`, which `UiWindow` turns into protocol requests. They also insert dropped text and file paths. Lists with `draggable` emit `DragStart`. Data dropped elsewhere arrives as `Action::Dropped`.
   - **Themes:** light, dark and high contrast (`ui::Theme`).
 - **`gui`:**
   - `Display` (connection, event waiting with extra descriptors), `Window` (shared-memory pixels, `present`, `resize`, cursor, size limits, icon);
@@ -186,5 +207,6 @@ Pointer coordinates are relative to the window's content area. Key events carry 
   - types a command into the GUI terminal and checks its effect from the serial console;
   - opens About from the panel menu with the mouse;
   - starts the widget gallery, types into a text field and answers a modal dialog from the keyboard;
+  - copies the field's text with Ctrl+A, Ctrl+C and reads it back with `clip -o`;
   - checks the final screenshot for the panel, a terminal and the About window.
 - **The browser test** (`cargo xtask web test`) checks that the page switches to the desktop, and that the Screen and Terminal views both work.
