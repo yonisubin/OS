@@ -23,10 +23,24 @@ async function typeLine(page, line) {
   await page.keyboard.press("Enter");
 }
 
-async function run(name, contextOptions, { selftest }) {
+async function run(name, contextOptions, opts) {
   const browser = await chromium.launch();
   const ctx = await browser.newContext(contextOptions);
   const page = await ctx.newPage();
+  try {
+    await steps(name, page, opts);
+  } catch (e) {
+    // Leave evidence: a screenshot and the end of the terminal.
+    await page.screenshot({ path: `${shots}/web-${name}-failure.png` }).catch(() => {});
+    const tail = await page.evaluate(() => (window.term ? window.term.text.slice(-1500) : "")).catch(() => "");
+    console.error(`[${name}] terminal at failure:\n${tail}`);
+    throw e;
+  } finally {
+    await browser.close();
+  }
+}
+
+async function steps(name, page, { selftest }) {
   const errors = [];
   page.on("pageerror", (e) => errors.push(String(e)));
   const t0 = Date.now();
@@ -93,7 +107,6 @@ async function run(name, contextOptions, { selftest }) {
   }
   await page.screenshot({ path: `${shots}/web-${name}.png` });
   if (errors.length) throw new Error(`page errors: ${errors.join("; ")}`);
-  await browser.close();
 }
 
 (async () => {
