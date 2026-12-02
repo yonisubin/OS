@@ -31,6 +31,15 @@ struct Clock {
 }
 
 impl Clock {
+    /// Real milliseconds until clock time `t` (clock time `now`).
+    fn real_ms_until(&self, t: i64, now: i64) -> u64 {
+        let secs = (t - now).max(0) as u64;
+        match self.secs_per_minute {
+            Some(s) => secs * s * 1000 / 60,
+            None => secs * 1000,
+        }
+    }
+
     fn now(&self) -> i64 {
         let ms = time::uptime_ms() - self.start_ms;
         match self.secs_per_minute {
@@ -205,10 +214,16 @@ pub fn main() -> i32 {
             last_minute = minute;
         }
         run_at_jobs(now);
-        let nap = match clock.secs_per_minute {
-            Some(s) => (s * 1000 / 60).clamp(50, 1000),
-            None => 1000,
-        };
-        let _ = time::sleep_ms(nap);
+        // Sleep until the next minute or the next due `at` job (new `at`
+        // jobs are noticed within a minute, their granularity anyway).
+        let now = clock.now();
+        let next_minute = (now.div_euclid(60) + 1) * 60;
+        let next_at = atspool::jobs()
+            .iter()
+            .map(|j| j.time)
+            .min()
+            .unwrap_or(i64::MAX);
+        let wake = next_minute.min(next_at.max(now + 1));
+        let _ = time::sleep_ms(clock.real_ms_until(wake, now).clamp(50, 60_000));
     }
 }

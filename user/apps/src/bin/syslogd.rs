@@ -133,7 +133,8 @@ pub fn main() -> i32 {
             events: POLLIN,
             revents: 0,
         }];
-        if !matches!(sys::poll(&mut p, 1000), Ok(n) if n > 0) {
+        // New kernel lines are picked up at least every few seconds.
+        if !matches!(sys::poll(&mut p, 5000), Ok(n) if n > 0) {
             continue;
         }
         let mut out = String::new();

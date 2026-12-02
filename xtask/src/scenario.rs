@@ -52,7 +52,7 @@ impl Console {
         String::from_utf8_lossy(&all[self.mark.min(all.len())..]).replace('\r', "")
     }
 
-    fn wait_for(&self, what: &str, ctx: &str) {
+    fn wait_for(&mut self, what: &str, ctx: &str) {
         let start = Instant::now();
         while start.elapsed() < step_timeout() {
             if self.since_mark().contains(what) {
@@ -107,7 +107,19 @@ impl Console {
         self.dump_and_fail(&format!("{ctx}: command was not echoed"));
     }
 
-    fn dump_and_fail(&self, msg: &str) -> ! {
+    fn dump_and_fail(&mut self, msg: &str) -> ! {
+        // Show what the guest is doing: interrupt the stuck command and
+        // list the processes (best effort; the guest may be wedged).
+        if !self.text().contains("KERNEL PANIC") {
+            let _ = self.stdin.write_all(&[3]);
+            let _ = self.stdin.flush();
+            thread::sleep(Duration::from_secs(1));
+            let _ = self
+                .stdin
+                .write_all(b"\necho '--- diagnostics'; ps -ef; cat /proc/loadavg\n");
+            let _ = self.stdin.flush();
+            thread::sleep(Duration::from_secs(4));
+        }
         // Never leave QEMU running (it would keep the disk image locked).
         let _ = std::process::Command::new("kill")
             .arg(self.child.id().to_string())
@@ -118,7 +130,7 @@ impl Console {
             .text()
             .lines()
             .rev()
-            .take(30)
+            .take(60)
             .map(String::from)
             .collect();
         eprintln!("---- last console lines ----");
