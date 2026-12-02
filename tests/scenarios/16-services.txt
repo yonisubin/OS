@@ -1,0 +1,25 @@
+# Services supervised by init (/etc/services.d, the service command).
+> service list
+< httpd        disabled  stopped
+> service httpd status; echo status=$?
+< status=3
+> su user -c 'service httpd start'
+< permission denied
+> service httpd start
+< httpd: started
+> n=0; until curl -s localhost/ > /tmp/page 2>/dev/null; do sleep 0.2; n=$((n+1)); [ $n -gt 50 ] && break; done; grep It /tmp/page
+< It works!
+> service httpd status
+< running (pid
+> cat /var/log/httpd.log
+< "GET / HTTP/1.1" 200
+# A service that dies is restarted.
+> pkill -x httpd; sleep 1.5; service httpd status
+< restarts 1
+> service httpd stop && service list
+< httpd        disabled  stopped
+# A broken service file is reported, and reload picks up new ones.
+> printf 'exec=/bin/sleep 1000\nrestart=always\n' > /etc/services.d/nap.conf; service reload; service nap start
+< nap: started
+> service nap stop; rm /etc/services.d/nap.conf; service reload
+< 1 services

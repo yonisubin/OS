@@ -762,6 +762,7 @@ pub mod net {
     pub const SO_SNDBUF: u32 = 7;
     pub const SO_RCVBUF: u32 = 8;
     pub const SO_KEEPALIVE: u32 = 9;
+    pub const SO_PEERCRED: u32 = 17;
     pub const SO_LINGER: u32 = 13;
     pub const SO_BINDTODEVICE: u32 = 25;
     pub const SO_RCVTIMEO: u32 = 20;
@@ -877,6 +878,15 @@ pub mod net {
         pub metric: u16,
         /// Interface name (empty: chosen by the gateway's route).
         pub dev: [u8; 16],
+    }
+
+    /// `struct ucred` (SO_PEERCRED).
+    #[repr(C)]
+    #[derive(Clone, Copy, Default, Debug)]
+    pub struct Ucred {
+        pub pid: u32,
+        pub uid: u32,
+        pub gid: u32,
     }
 
     /// `struct linger`.

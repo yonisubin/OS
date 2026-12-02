@@ -371,6 +371,15 @@ pub fn setsockopt(fd: i32, level: u32, name: u32, val: usize, len: usize) -> KRe
 
 pub fn getsockopt(fd: i32, level: u32, name: u32, val: usize, lenp: usize) -> KResult<usize> {
     let (_, s) = sock(fd)?;
+    if (level, name) == (SOL_SOCKET, SO_PEERCRED) {
+        let socket::Proto::Unix(u) = &s.proto else {
+            return Err(Errno::ENOPROTOOPT);
+        };
+        let (pid, uid, gid) = u.peer_cred().ok_or(Errno::ENOTCONN)?;
+        write_user(val, &Ucred { pid, uid, gid })?;
+        write_user(lenp, &(core::mem::size_of::<Ucred>() as u32))?;
+        return Ok(0);
+    }
     let o = *s.opts.lock();
     let v: i32 = match (level, name) {
         (SOL_SOCKET, SO_TYPE) => s.ty as i32,
