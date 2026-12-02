@@ -298,7 +298,7 @@ Phase 3 (services, then security, developer platform, kernel maturity):
 | Milestone | Status |
 |---|---|
 | S1 init system with supervised services (`service`, `/etc/services.d`, `SO_PEERCRED`) | Done |
-| S2 syslogd, logger, logrotate, cron, at | Planned |
+| S2 syslogd, logger, logrotate, cron/crontab, at/atq/atrm | Done |
 | S3 host folder sharing (virtio-9p) | Planned |
 | T1–T3 cryptography, TLS 1.3, SSH | Planned |
 | D1–D5 threads, shared mmap, C toolchain, rxc self-host, pkg | Planned |

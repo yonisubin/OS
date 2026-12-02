@@ -22,4 +22,4 @@
 > printf 'exec=/bin/sleep 1000\nrestart=always\n' > /etc/services.d/nap.conf; service reload; service nap start
 < nap: started
 > service nap stop; rm /etc/services.d/nap.conf; service reload
-< 1 services
+< 3 services

@@ -185,7 +185,7 @@ fn user_programs() -> Vec<String> {
 /// Builds the user programs (always optimized) and returns
 /// (path in the file system, mode, contents) for each file of the root
 /// Programs installed set-user-ID root.
-const SETUID_PROGRAMS: &[&str] = &["su", "sudo", "passwd"];
+const SETUID_PROGRAMS: &[&str] = &["su", "sudo", "passwd", "crontab", "at"];
 
 /// Default accounts: (name, password). Hashes are generated at build time.
 const DEFAULT_PASSWORDS: &[(&str, &str)] = &[("root", "rux32"), ("user", "user")];
@@ -194,6 +194,8 @@ const DEFAULT_PASSWORDS: &[(&str, &str)] = &[("root", "rux32"), ("user", "user")
 const ALIASES: &[(&str, &str)] = &[
     ("[", "test"),
     ("ss", "netstat"),
+    ("atq", "at"),
+    ("atrm", "at"),
     ("egrep", "grep"),
     ("fgrep", "grep"),
     ("unexpand", "expand"),

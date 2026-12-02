@@ -350,6 +350,25 @@ Tests:
 - **Shipped service:** `httpd.conf` (disabled by default).
 - **Tests:** scenario `16-services.txt` covers start and stop, refusal for non-root users, the log file, a restart after `pkill`, and `reload` with a new service file.
 
+## S2: system log, cron and at
+
+- **`syslogd`** (a service, enabled at boot):
+  - It receives `<PRI>tag: message` datagrams on the Unix socket `/dev/log` (mode 0666) and appends them to `/var/log/messages` with a time stamp, the host name and, for warnings and worse, the severity.
+  - It copies new kernel-log lines (`syslog(2)` read) tagged `kernel:`. It remembers how much it has copied rather than clearing the ring, so `dmesg` keeps working.
+- **Library helpers and small tools:**
+  - `apps::syslog::log` is the client used by `logger`, `cron` and others.
+  - `logrotate` rotates by size (`-s`, `-n`, `-z` gzip with `textkit::deflate`) and truncates in place, so writers carry on. `/etc/crontab` runs it daily.
+- **`cron`** (a service):
+  - It runs `/etc/crontab` (with a user field) and `/var/spool/cron/USER` (written by `crontab`). Both are re-read every minute.
+  - `apps::cronspec` parses the five fields (lists, ranges, steps, month and day names) and the `@hourly`-style shortcuts, including `@reboot`.
+  - Jobs run as their user under `/bin/sh -c`, with their output appended to `/var/log/cron.log`. Each start is logged to syslog.
+  - Missed minutes are caught up, for at most an hour.
+  - `-s SECS` makes a minute last SECS seconds, so tests run quickly.
+- **`at`** (also installed as `atq` and `atrm`) queues jobs in `/var/spool/at` as `ID.TIME.USER`. `cron` runs them once they are due, as the user, in the directory `at` was called from.
+- **Set-user-ID:** `crontab` and `at` are set-user-ID root to write the spools. `crontab -e` runs the editor as the calling user, and `-u` is for root only.
+- **Fix:** `head -c N` read all of standard input before cutting, so `yes | head -c N` never ended. Byte counts now stream from standard input too.
+- **Tests:** scenario `17-logs-cron.txt` covers `logger` severities, kernel lines, crontab checking and per-user crontabs, an `at` job, cron with fast minutes, `logrotate -z` and `yes | head -c`.
+
 ## Source map
 
 | Path | Purpose |

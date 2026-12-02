@@ -78,7 +78,7 @@ pub fn main() -> i32 {
                 if f == "-" { "standard input" } else { f }
             ));
         }
-        if f == "-" && n >= 0 && !bytes {
+        if f == "-" && n >= 0 {
             // Stream standard input so `yes | head` ends early.
             let mut left = n;
             let mut buf = [0u8; 4096];
@@ -87,13 +87,20 @@ pub fn main() -> i32 {
                     Ok(0) | Err(_) => break,
                     Ok(r) => r,
                 };
-                let mut end = 0;
-                while end < r && left > 0 {
-                    if buf[end] == b'\n' {
-                        left -= 1;
+                let end = if bytes {
+                    let e = r.min(left as usize);
+                    left -= e as i64;
+                    e
+                } else {
+                    let mut end = 0;
+                    while end < r && left > 0 {
+                        if buf[end] == b'\n' {
+                            left -= 1;
+                        }
+                        end += 1;
                     }
-                    end += 1;
-                }
+                    end
+                };
                 out.write(&buf[..end]);
             }
             continue;

@@ -4,10 +4,13 @@
 
 extern crate alloc;
 
+pub mod atspool;
+pub mod cronspec;
 pub mod http;
 pub mod initctl;
 pub mod lineedit;
 pub mod shutil;
+pub mod syslog;
 pub mod textbuf;
 pub mod users;
 
