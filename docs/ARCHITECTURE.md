@@ -331,6 +331,25 @@ Tests:
   - scenarios 12–15 now run their network steps on rux-emu too, including the host's test server and `?get` through `--hostfwd`. Only the TFTP step remains QEMU-only;
   - the web test fetches the site's own `version.json` with `wget` from inside the guest on both the desktop and phone profiles.
 
+## S1: services supervised by init
+
+- **Service files:** `init` runs `/etc/rc`, then reads `/etc/services.d/*.conf`.
+  - Each file holds `key=value` lines: `exec=` (quoting allowed), `description=`, `user=`, `enabled=yes|no`, `restart=always|on-failure|no` and `log=` (default `/var/log/NAME.log`).
+  - Enabled services start at boot.
+- **How a service runs:** in its own session, with standard input from `/dev/null` and its output appended to its log. If `user=` is set, it switches to that user (`users::become_user`).
+- **Supervision:**
+  - init no longer blocks in `wait4`. It polls its control socket every 250 ms and reaps without blocking.
+  - A service that exits is restarted as its policy says. When it keeps dying within 2 s of starting, the restart delay doubles (up to 30 s), and init gives up after 5 such failures ("failed").
+  - Stopping sends SIGTERM to the service's process group, then SIGKILL after 3 s.
+- **Control socket:** `/run/initctl` (Unix stream, mode 0666), one request line and a reply whose first line is `OK`/`ERR`/`STOPPED`.
+  - Requests: `list`, `status`, `start`, `stop`, `restart`, `reload`, `poweroff` and `reboot`.
+  - init checks the caller with the new **`SO_PEERCRED`**. Unix stream sockets record the connecting process's credentials and the listener's. Only root may change anything; anyone may ask for status.
+- **Commands:**
+  - `service` (`apps::initctl` is the client);
+  - `poweroff` and `reboot` now ask init, which stops services (newest first) before powering off. `-f` skips init.
+- **Shipped service:** `httpd.conf` (disabled by default).
+- **Tests:** scenario `16-services.txt` covers start and stop, refusal for non-root users, the log file, a restart after `pkill`, and `reload` with a new service file.
+
 ## Source map
 
 | Path | Purpose |

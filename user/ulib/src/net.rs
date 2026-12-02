@@ -679,3 +679,22 @@ pub fn del_route(dst: [u8; 4], prefix: u8) -> SysResult<()> {
 pub fn arp_delete(ip: [u8; 4]) -> SysResult<()> {
     rt_ioctl(SIOCDARP, &rtentry(ip, 32, None, None))
 }
+
+/// SO_PEERCRED: (pid, uid, gid) of the process at the other end of a
+/// connected Unix stream socket.
+pub fn peer_cred(fd: i32) -> SysResult<(u32, u32, u32)> {
+    let mut c = Ucred::default();
+    let mut len = core::mem::size_of::<Ucred>() as u32;
+    call(
+        nr::GETSOCKOPT,
+        [
+            fd as usize,
+            SOL_SOCKET as usize,
+            SO_PEERCRED as usize,
+            &mut c as *mut Ucred as usize,
+            &mut len as *mut u32 as usize,
+            0,
+        ],
+    )?;
+    Ok((c.pid, c.uid, c.gid))
+}

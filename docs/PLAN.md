@@ -291,7 +291,18 @@ Phase 2 (a complete basic system, then networking):
 | N4 TCP keep-alive, nc, telnet, netstat/ss | Done |
 | N5 wget, curl, httpd, tftp, ntpdate; host test fixtures | Done |
 | N6 networking in rux-emu: virtio-net, NAT gateway (DHCP, DNS, TCP/UDP), host sockets on desktop, `fetch` proxy in the browser | Done |
-| N7 TLS in the guest | Stretch |
+| N7 TLS in the guest | Moved to phase 3 (T2) |
+
+Phase 3 (services, then security, developer platform, kernel maturity):
+
+| Milestone | Status |
+|---|---|
+| S1 init system with supervised services (`service`, `/etc/services.d`, `SO_PEERCRED`) | Done |
+| S2 syslogd, logger, logrotate, cron, at | Planned |
+| S3 host folder sharing (virtio-9p) | Planned |
+| T1–T3 cryptography, TLS 1.3, SSH | Planned |
+| D1–D5 threads, shared mmap, C toolchain, rxc self-host, pkg | Planned |
+| K1–K3 SMP, demand paging and swap, ptrace/debugger | Planned |
 
 Where the work differs from the plan:
 - **SBI.** `rux-emu` implements the SBI itself instead of running OpenSBI.

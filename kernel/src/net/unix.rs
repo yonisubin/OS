@@ -85,6 +85,19 @@ pub struct UnixSocket {
     /// Default destination of a connected datagram socket.
     dgram_peer: SpinLock<Option<Weak<Socket>>>,
     shut_rd: SpinLock<bool>,
+    /// Credentials (pid, euid, egid) of the peer of a connected stream
+    /// socket, and of the process that listened, for SO_PEERCRED.
+    peer_cred: SpinLock<Option<Cred>>,
+    own_cred: SpinLock<Option<Cred>>,
+}
+
+/// Process credentials: (pid, uid, gid).
+pub type Cred = (u32, u32, u32);
+
+fn current_cred() -> Cred {
+    let t = crate::proc::current();
+    let i = t.inner.lock();
+    (t.pid, i.euid, i.egid)
 }
 
 /// Bound names: canonical path or `@abstract` -> socket.
@@ -179,6 +192,8 @@ impl UnixSocket {
             queue: SpinLock::new(VecDeque::new()),
             dgram_peer: SpinLock::new(None),
             shut_rd: SpinLock::new(false),
+            peer_cred: SpinLock::new(None),
+            own_cred: SpinLock::new(None),
         }
     }
 
@@ -230,6 +245,7 @@ impl UnixSocket {
         let mut st = self.st.lock();
         match &mut *st {
             State::Bound => {
+                *self.own_cred.lock() = Some(current_cred());
                 *st = State::Listening {
                     backlog: VecDeque::new(),
                     max: backlog.clamp(1, 128),
@@ -243,6 +259,11 @@ impl UnixSocket {
             State::Unbound => Err(Errno::EINVAL),
             State::Connected { .. } => Err(Errno::EISCONN),
         }
+    }
+
+    /// SO_PEERCRED: who is at the other end of a stream connection.
+    pub fn peer_cred(&self) -> Option<Cred> {
+        *self.peer_cred.lock()
     }
 
     pub fn is_listening(&self) -> bool {
@@ -294,6 +315,7 @@ impl UnixSocket {
                 peer: my_name.clone(),
             };
             *s.name.lock() = other.name.lock().clone();
+            *s.peer_cred.lock() = Some(current_cred());
         }
         {
             let mut st = other.st.lock();
@@ -312,6 +334,7 @@ impl UnixSocket {
             tx: a2b,
             peer: Some(addr),
         };
+        *self.peer_cred.lock() = *other.own_cred.lock();
         let _ = sock;
         Ok(())
     }
@@ -332,6 +355,8 @@ impl UnixSocket {
                 tx: x,
                 peer: None,
             };
+            *Self::me(&a).peer_cred.lock() = Some(current_cred());
+            *Self::me(&b).peer_cred.lock() = Some(current_cred());
         } else {
             *Self::me(&a).dgram_peer.lock() = Some(Arc::downgrade(&b));
             *Self::me(&b).dgram_peer.lock() = Some(Arc::downgrade(&a));
