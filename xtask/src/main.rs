@@ -590,6 +590,8 @@ fn test(opts: &Opts) {
     println!("==> rxc golden tests (rxc vs rustc)");
     rxc_test::run();
     println!("==> utility golden tests (rux-emu user mode)");
+    // The tests run the built programs (a fresh checkout has none yet).
+    build_rootfs();
     utils_test::run();
 
     println!("==> in-kernel tests (ktest)");
