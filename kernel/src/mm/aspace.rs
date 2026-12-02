@@ -1,10 +1,12 @@
 //! User address spaces: VMAs, demand paging, copy-on-write, user copies.
 
 use super::paging::*;
+use super::shared::SharedPages;
 use super::{frame, page_round_down, page_round_up, phys_to_virt, PAGE_SIZE, USER_END};
 use crate::error::{Errno, KResult};
 use alloc::collections::BTreeMap;
 use alloc::string::String;
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 /// Top of the user stack (one unmapped page above it).
@@ -20,6 +22,8 @@ pub enum VmaKind {
     Anon,
     Heap,
     Stack,
+    /// Pages of a shared object (see `Vma::shared`).
+    Shared,
 }
 
 #[derive(Debug, Clone)]
@@ -29,6 +33,25 @@ pub struct Vma {
     /// PTE_R / PTE_W / PTE_X.
     pub perm: usize,
     pub kind: VmaKind,
+    /// For `Shared` VMAs: the object and the page index of `start` in it.
+    pub shared: Option<(Arc<SharedPages>, usize)>,
+}
+
+impl Vma {
+    /// The part of this VMA from `at` on (`at` inside it, page aligned).
+    fn tail(&self, at: usize) -> Vma {
+        let mut v = self.clone();
+        v.start = at;
+        if let Some((_, pgoff)) = &mut v.shared {
+            *pgoff += (at - self.start) / PAGE_SIZE;
+        }
+        v
+    }
+}
+
+fn vma_at(vmas: &BTreeMap<usize, Vma>, va: usize) -> Option<&Vma> {
+    let (_, v) = vmas.range(..=va).next_back()?;
+    (va < v.end).then_some(v)
 }
 
 pub struct AddressSpace {
@@ -56,8 +79,7 @@ impl AddressSpace {
     }
 
     pub fn find_vma(&self, va: usize) -> Option<&Vma> {
-        let (_, v) = self.vmas.range(..=va).next_back()?;
-        (va < v.end).then_some(v)
+        vma_at(&self.vmas, va)
     }
 
     fn overlaps(&self, start: usize, end: usize) -> bool {
@@ -68,6 +90,29 @@ impl AddressSpace {
     }
 
     pub fn add_vma(&mut self, start: usize, end: usize, perm: usize, kind: VmaKind) -> KResult<()> {
+        self.add_vma_with(start, end, perm, kind, None)
+    }
+
+    /// Maps pages of `obj` starting at page `pgoff` (demand paged).
+    pub fn add_shared_vma(
+        &mut self,
+        start: usize,
+        end: usize,
+        perm: usize,
+        obj: Arc<SharedPages>,
+        pgoff: usize,
+    ) -> KResult<()> {
+        self.add_vma_with(start, end, perm, VmaKind::Shared, Some((obj, pgoff)))
+    }
+
+    fn add_vma_with(
+        &mut self,
+        start: usize,
+        end: usize,
+        perm: usize,
+        kind: VmaKind,
+        shared: Option<(Arc<SharedPages>, usize)>,
+    ) -> KResult<()> {
         if start >= end
             || end > USER_END
             || !start.is_multiple_of(PAGE_SIZE)
@@ -85,6 +130,7 @@ impl AddressSpace {
                 end,
                 perm,
                 kind,
+                shared,
             },
         );
         Ok(())
@@ -115,8 +161,7 @@ impl AddressSpace {
                 self.vmas.insert(left.start, left);
             }
             if v.end > end {
-                let mut right = v.clone();
-                right.start = end;
+                let right = v.tail(end);
                 self.vmas.insert(right.start, right);
             }
             self.free_pages(v.start.max(start), v.end.min(end));
@@ -145,12 +190,10 @@ impl AddressSpace {
                 self.vmas.insert(l.start, l);
             }
             if v.end > e {
-                let mut r = v.clone();
-                r.start = e;
+                let r = v.tail(e);
                 self.vmas.insert(r.start, r);
             }
-            let mut m = v.clone();
-            m.start = s;
+            let mut m = v.tail(s);
             m.end = e;
             m.perm = perm;
             self.vmas.insert(s, m);
@@ -199,8 +242,19 @@ impl AddressSpace {
         }
         let perm = vma.perm;
         let page = page_round_down(va);
+        let shared = vma
+            .shared
+            .as_ref()
+            .map(|(obj, pgoff)| (obj.clone(), pgoff + (page - vma.start) / PAGE_SIZE));
         let slot = self.pt.pte_slot(page, true).ok_or(Errno::ENOMEM)?;
         if *slot & PTE_V == 0 {
+            if let Some((obj, idx)) = shared {
+                // Beyond the end of the object: like SIGBUS on Linux.
+                let pa = obj.page(idx).ok_or(Errno::EFAULT)?;
+                frame::page_ref(pa);
+                *slot = ((pa >> 12) << 10) | perm | PTE_U | PTE_V | PTE_A | PTE_D;
+                return Ok(pa + (va - page));
+            }
             let pa = frame::alloc_user_page().ok_or(Errno::ENOMEM)?;
             *slot = ((pa >> 12) << 10) | perm | PTE_U | PTE_V | PTE_A | PTE_D;
             return Ok(pa + (va - page));
@@ -327,12 +381,14 @@ impl AddressSpace {
         child.brk = self.brk;
         let mut err = None;
         let cpt = &mut child.pt;
+        let vmas = &self.vmas;
         self.pt.for_each_user_page(|va, slot| {
             if err.is_some() {
                 return;
             }
             let pa = ((*slot >> 10) << 12) & !(PAGE_SIZE - 1);
-            if *slot & (PTE_W | PTE_COW) != 0 {
+            let shared = vma_at(vmas, va).is_some_and(|v| v.kind == VmaKind::Shared);
+            if !shared && *slot & (PTE_W | PTE_COW) != 0 {
                 *slot = (*slot & !PTE_W) | PTE_COW;
             }
             let flags = *slot & (PTE_R | PTE_W | PTE_X | PTE_U | PTE_COW);

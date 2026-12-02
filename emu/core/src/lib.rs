@@ -1,19 +1,29 @@
 //! rux-emu: a small RV32IMAC system emulator able to boot Rux32.
 //!
 //! The machine follows QEMU's `virt` board (RAM at 0x8000_0000, NS16550A
-//! UART, PLIC, virtio-mmio block device, Goldfish RTC). Instead of running
+//! UART, PLIC, virtio-mmio block, GPU and input devices, Goldfish RTC).
+//! Instead of running
 //! OpenSBI in M-mode, the emulator implements the SBI calls the kernel
 //! uses and starts the kernel directly in S-mode with a generated DTB.
 
+pub mod blk;
 pub mod bus;
 pub mod cpu;
 pub mod fdt;
+pub mod gpu;
+pub mod input;
+pub mod keymap;
 pub mod netgw;
+pub mod script;
 pub mod user;
+pub mod virtio;
 pub mod virtio_net;
 
 use bus::{Bus, Power, RAM_BASE};
 use cpu::{Cpu, Event};
+pub use gpu::Rect;
+use input::{Input, Kind};
+use virtio::Mmio;
 
 /// Frequency of the `time` CSR.
 pub const TIMEBASE_HZ: u64 = 10_000_000;
@@ -37,6 +47,8 @@ pub struct Config {
     pub disk: Option<Vec<u8>>,
     pub bootargs: String,
     pub ram_mb: u32,
+    /// Display size in pixels; `Some` adds a virtio GPU, keyboard and tablet.
+    pub display: Option<(u32, u32)>,
     /// Attach a network card, connected to the gateway (`netgw`).
     pub net: bool,
 }
@@ -95,9 +107,20 @@ impl Machine {
         let mut bus = Bus::new(ram);
         let entry = load_elf(&mut bus, &cfg.kernel)?;
         if let Some(d) = &cfg.disk {
-            bus.blk.disk = d.clone();
+            bus.blk.dev.disk = d.clone();
         }
-        let dtb = fdt::machine_dtb(ram as u32, &cfg.bootargs, cfg.disk.is_some(), cfg.net);
+        if let Some((w, h)) = cfg.display {
+            bus.gpu = Some(Mmio::new(gpu::Gpu::new(w, h)));
+            bus.keyboard = Some(Mmio::new(Input::new(Kind::Keyboard)));
+            bus.tablet = Some(Mmio::new(Input::new(Kind::Tablet)));
+        }
+        let dtb = fdt::machine_dtb(
+            ram as u32,
+            &cfg.bootargs,
+            cfg.disk.is_some(),
+            cfg.net,
+            cfg.display.is_some(),
+        );
         if cfg.net {
             bus.net = Some(virtio_net::VirtioNet::new(GUEST_MAC));
         }
@@ -170,14 +193,105 @@ impl Machine {
 
     /// The disk contents (if a disk is attached).
     pub fn disk(&self) -> &[u8] {
-        &self.bus.blk.disk
+        &self.bus.blk.dev.disk
     }
 
     /// Sectors written since the last call (for incremental persistence).
     pub fn take_dirty_sectors(&mut self) -> Vec<u64> {
-        std::mem::take(&mut self.bus.blk.dirty)
+        std::mem::take(&mut self.bus.blk.dev.dirty)
             .into_iter()
             .collect()
+    }
+
+    /// The GPU, if the machine has a display.
+    pub fn gpu(&self) -> Option<&gpu::Gpu> {
+        self.bus.gpu.as_ref().map(|g| &g.dev)
+    }
+
+    /// Display size in pixels, if the machine has a display.
+    pub fn display_size(&self) -> Option<(u32, u32)> {
+        self.gpu().map(|g| (g.width, g.height))
+    }
+
+    /// Screen areas changed since the last call (display coordinates).
+    pub fn take_damage(&mut self) -> Vec<Rect> {
+        self.bus
+            .gpu
+            .as_mut()
+            .map_or(Vec::new(), |g| g.dev.take_damage())
+    }
+
+    /// The screen (display plus cursor) as a PPM image.
+    pub fn screenshot_ppm(&self) -> Option<Vec<u8>> {
+        self.gpu().map(|g| g.screenshot_ppm())
+    }
+
+    /// Sends one evdev event to the keyboard or tablet, followed by nothing:
+    /// callers end a group of events with `SYN_REPORT` (the helpers below
+    /// do). Ignored until the guest driver is ready.
+    pub fn input_event(&mut self, tablet: bool, ty: u16, code: u16, value: u32) {
+        let dev = if tablet {
+            &mut self.bus.tablet
+        } else {
+            &mut self.bus.keyboard
+        };
+        let Some(d) = dev.as_mut() else { return };
+        if !d.driver_ok() {
+            return;
+        }
+        d.dev.push(ty, code, value);
+        if d.dev.deliver(&mut d.queues[0], &mut self.bus.ram) {
+            d.int_status |= 1;
+            self.cpu.wfi = false;
+        }
+    }
+
+    /// Presses or releases a key (Linux key code, e.g. 30 = A).
+    pub fn key(&mut self, code: u16, down: bool) {
+        self.input_event(false, input::EV_KEY, code, down as u32);
+        self.input_event(false, input::EV_SYN, input::SYN_REPORT, 0);
+    }
+
+    /// Types `text` on the keyboard (US layout); unknown characters are
+    /// skipped.
+    pub fn type_text(&mut self, text: &str) {
+        for c in text.chars() {
+            let Some((code, shift)) = keymap::char_to_key(c) else {
+                continue;
+            };
+            if shift {
+                self.key(keymap::KEY_LEFTSHIFT, true);
+            }
+            self.key(code, true);
+            self.key(code, false);
+            if shift {
+                self.key(keymap::KEY_LEFTSHIFT, false);
+            }
+        }
+    }
+
+    /// Moves the pointer to pixel (x, y).
+    pub fn pointer_move(&mut self, x: u32, y: u32) {
+        let Some((w, h)) = self.display_size() else {
+            return;
+        };
+        let scale =
+            |v: u32, n: u32| (v.min(n - 1) as u64 * input::ABS_MAX as u64 / (n - 1) as u64) as u32;
+        self.input_event(true, input::EV_ABS, input::ABS_X, scale(x, w));
+        self.input_event(true, input::EV_ABS, input::ABS_Y, scale(y, h));
+        self.input_event(true, input::EV_SYN, input::SYN_REPORT, 0);
+    }
+
+    /// Presses or releases a pointer button (`input::BTN_LEFT`, ...).
+    pub fn pointer_button(&mut self, button: u16, down: bool) {
+        self.input_event(true, input::EV_KEY, button, down as u32);
+        self.input_event(true, input::EV_SYN, input::SYN_REPORT, 0);
+    }
+
+    /// Scrolls the wheel (positive = away from the user).
+    pub fn wheel(&mut self, delta: i32) {
+        self.input_event(true, input::EV_REL, input::REL_WHEEL, delta as u32);
+        self.input_event(true, input::EV_SYN, input::SYN_REPORT, 0);
     }
 
     /// Runs up to `budget` instructions. `mono_ns` is a monotonic clock and
@@ -301,3 +415,5 @@ impl Machine {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod virtio_tests;

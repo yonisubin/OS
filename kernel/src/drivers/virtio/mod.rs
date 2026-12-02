@@ -1,6 +1,8 @@
 //! virtio over MMIO (version 2, "modern") and split virtqueues.
 
 pub mod blk;
+pub mod gpu;
+pub mod input;
 pub mod net;
 
 use crate::mm::{frame, phys_to_virt, virt_to_phys, PAGE_SIZE};
@@ -10,6 +12,8 @@ use core::sync::atomic::{fence, Ordering};
 pub const MAGIC: u32 = 0x7472_6976;
 pub const DEVICE_NET: u32 = 1;
 pub const DEVICE_BLOCK: u32 = 2;
+pub const DEVICE_GPU: u32 = 16;
+pub const DEVICE_INPUT: u32 = 18;
 
 // Register offsets.
 const VERSION: usize = 0x004;
@@ -68,6 +72,17 @@ impl Transport {
     pub fn write(&self, off: usize, v: u32) {
         // SAFETY: as above.
         unsafe { write_volatile((self.base + off) as *mut u32, v) }
+    }
+
+    /// Byte access to the device configuration space (offset from CONFIG).
+    pub fn config_read8(&self, off: usize) -> u8 {
+        // SAFETY: valid MMIO block (constructor contract).
+        unsafe { read_volatile((self.base + CONFIG + off) as *const u8) }
+    }
+
+    pub fn config_write8(&self, off: usize, v: u8) {
+        // SAFETY: as above.
+        unsafe { write_volatile((self.base + CONFIG + off) as *mut u8, v) }
     }
 
     pub fn device_id(&self) -> u32 {

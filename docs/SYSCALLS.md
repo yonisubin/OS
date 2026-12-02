@@ -102,6 +102,7 @@ Calling convention: `ecall` from U-mode, number in `a7`, arguments in `a0`–`a5
 | 261 | prlimit64 | implemented |
 | 276 | renameat2 | implemented |
 | 278 | getrandom | implemented |
+| 279 | memfd_create | implemented (`MFD_CLOEXEC`; for shared window buffers, see GUI.md) |
 
 Notes:
 - `clone` is supported with fork semantics only (`flags == SIGCHLD`). There are no threads.

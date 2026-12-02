@@ -9,6 +9,9 @@ const statusEl = document.getElementById("status");
 const btnSelftest = document.getElementById("btn-selftest");
 const btnReboot = document.getElementById("btn-reboot");
 const btnReset = document.getElementById("btn-reset");
+const btnView = document.getElementById("btn-view");
+const screenWrap = document.getElementById("screen-wrap");
+const screenEl = document.getElementById("screen");
 const enc = new TextEncoder();
 
 function setStatus(text, kind = "") {
@@ -19,6 +22,16 @@ function setStatus(text, kind = "") {
 const worker = new Worker("worker.js");
 worker.onmessage = (e) => {
   const m = e.data;
+  if (RuxDisplay.message(m)) {
+    if (m.type === "display") btnView.hidden = !RuxDisplay.available;
+    return;
+  }
+  if (m.type === "display-active") {
+    // The guest's desktop is up: show it, unless the user picked a view.
+    window.displayActive = true;
+    if (!userPickedView) showScreen(true);
+    return;
+  }
   switch (m.type) {
     case "output": term.write(m.data); break;
     case "status": setStatus(m.text, m.kind); break;
@@ -32,9 +45,15 @@ worker.onmessage = (e) => {
       break;
   }
 };
+RuxDisplay.init(worker, screenEl, () => focusInput());
+window.display = RuxDisplay; // for automated tests
 // The console size cannot be detected over a serial line, so it is passed
 // to the kernel as boot arguments.
-worker.postMessage({ type: "start", ttyArgs: `tty.rows=${term.rows} tty.cols=${term.cols}` });
+worker.postMessage({
+  type: "start",
+  display: RuxDisplay.size(),
+  ttyArgs: `tty.rows=${term.rows} tty.cols=${term.cols}`,
+});
 
 // ---- keyboard ----
 let ctrl = false;
@@ -64,6 +83,7 @@ kbd.addEventListener("focus", () => termEl.classList.add("focused"));
 kbd.addEventListener("blur", () => termEl.classList.remove("focused"));
 
 kbd.addEventListener("keydown", (e) => {
+  if (RuxDisplay.active) { RuxDisplay.keydown(e); return; }
   if (e.isComposing) return;
   let s = null;
   if (e.key === "Enter") s = "\r";
@@ -90,17 +110,31 @@ kbd.addEventListener("keydown", (e) => {
   }
 });
 
+kbd.addEventListener("keyup", (e) => {
+  if (RuxDisplay.active) RuxDisplay.keyup(e);
+});
+kbd.addEventListener("blur", () => RuxDisplay.releaseAll());
+
 // Printable text (desktop typing, mobile keyboards, paste, dictation).
 kbd.addEventListener("input", () => {
   const v = kbd.value;
   kbd.value = "";
-  if (v) send(v.replace(/\n/g, "\r"));
+  if (!v) return;
+  if (RuxDisplay.active) RuxDisplay.type(v);
+  else send(v.replace(/\n/g, "\r"));
 });
 
 document.getElementById("keys").addEventListener("click", (e) => {
   const b = e.target.closest("button");
   if (!b) return;
-  if (b.dataset.mod === "ctrl") {
+  if (b.dataset.action === "kbd") {
+    if (document.activeElement === kbd) kbd.blur();
+    else focusInput();
+    return;
+  }
+  if (RuxDisplay.active) {
+    ctrlBtn.classList.toggle("on", RuxDisplay.keyBar(b));
+  } else if (b.dataset.mod === "ctrl") {
     ctrl = !ctrl;
     b.classList.toggle("on", ctrl);
   } else if (b.dataset.key) {
@@ -112,6 +146,23 @@ document.getElementById("keys").addEventListener("click", (e) => {
 });
 
 // ---- buttons ----
+let userPickedView = false;
+const coarse = window.matchMedia && window.matchMedia("(pointer: coarse)").matches;
+function showScreen(on) {
+  screenWrap.hidden = !on;
+  RuxDisplay.show(on);
+  btnView.textContent = on ? "Terminal" : "Screen";
+  btnView.classList.toggle("on", on);
+  // On touch screens focusing would pop up the soft keyboard over the
+  // screen; the key bar's keyboard button does that on request.
+  if (!(on && coarse)) focusInput();
+}
+btnView.addEventListener("click", () => {
+  userPickedView = true;
+  showScreen(!RuxDisplay.active);
+});
+window.showScreen = showScreen; // for automated tests
+
 btnSelftest.addEventListener("click", () => {
   btnSelftest.disabled = true;
   window.selftestResult = "RUNNING";

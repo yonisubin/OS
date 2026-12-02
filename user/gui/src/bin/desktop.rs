@@ -1,0 +1,437 @@
+//! desktop: the wallpaper with application icons, and the panel at the
+//! bottom of the screen (launcher menu, open windows, clock).
+//! Started by wsd. Opens a terminal at start (`desktop --no-terminal` to skip).
+#![no_std]
+#![no_main]
+
+extern crate alloc;
+
+use abi::input::key;
+use gfx::font::{SANS, SANS_BOLD, SANS_LARGE};
+use gfx::{rgb, Rect};
+use gui::apps::{self, draw_icon, App};
+use gui::theme::*;
+use gui::widgets::ClickTracker;
+use gui::{flags, Display, Msg, Window};
+use ulib::prelude::*;
+use wsproto::{button, pointer, WindowInfo};
+
+const ICON: i32 = 44;
+const CELL_W: i32 = 96;
+const CELL_H: i32 = 84;
+const START_W: i32 = 92;
+const TASK_W: i32 = 160;
+const MENU_ROW: i32 = 34;
+
+struct Desktop {
+    apps: Vec<&'static App>,
+    wall: Window,
+    panel: Window,
+    menu: Option<Window>,
+    menu_hover: Option<usize>,
+    selected_icon: Option<usize>,
+    icon_clicks: ClickTracker,
+    windows: Vec<WindowInfo>,
+    panel_hover: Option<usize>,
+    clock: String,
+    width: i32,
+}
+
+fn clock_text() -> String {
+    let (_, _, _, h, m, _, _) = ulib::time::civil(ulib::time::now());
+    format!("{h:02}:{m:02}")
+}
+
+fn launch(app: &App) {
+    let _ = gui::spawn(app.path, &[]);
+}
+
+impl Desktop {
+    fn icon_rect(&self, i: usize) -> Rect {
+        let rows = ((self.wall.height as i32 - 16) / CELL_H).max(1) as usize;
+        let (col, row) = (i / rows, i % rows);
+        Rect::new(
+            12 + col as i32 * CELL_W,
+            12 + row as i32 * CELL_H,
+            CELL_W,
+            CELL_H,
+        )
+    }
+
+    fn draw_wall(&mut self) {
+        let (w, h) = (self.wall.width as i32, self.wall.height as i32);
+        let apps = self.apps.clone();
+        let sel = self.selected_icon;
+        let rects: Vec<Rect> = (0..apps.len()).map(|i| self.icon_rect(i)).collect();
+        let mut c = self.wall.canvas();
+        c.fill_gradient(Rect::new(0, 0, w, h), DESKTOP_TOP, DESKTOP_BOTTOM);
+        // Watermark.
+        let t = "Rux32";
+        let tw = SANS_LARGE.width(t) as i32;
+        c.text(SANS_LARGE, w - tw - 24, h - 56, t, rgb(0x5d, 0x7b, 0xb0));
+        let sub = "a UNIX-like OS in Rust for RISC-V";
+        let sw = SANS.width(sub) as i32;
+        c.text(SANS, w - sw - 24, h - 30, sub, rgb(0x4a, 0x63, 0x92));
+        for (i, app) in apps.iter().enumerate() {
+            let cell = rects[i];
+            if sel == Some(i) {
+                c.fill_round_rect(cell.inset(4), 6, rgb(0x3b, 0x5e, 0x9a));
+            }
+            let ir = Rect::new(cell.x + (CELL_W - ICON) / 2, cell.y + 6, ICON, ICON);
+            draw_icon(&mut c, app.icon, ir);
+            let label = Rect::new(cell.x + 2, cell.y + ICON + 10, CELL_W - 4, 18);
+            let lw = SANS.width(app.name) as i32;
+            let lx = label.x + ((label.w - lw) / 2).max(0);
+            // Text with a soft shadow for contrast.
+            c.text_clipped(
+                SANS,
+                Rect::new(lx + 1, label.y + 1, label.w, label.h),
+                app.name,
+                rgb(0, 0, 0),
+            );
+            c.text_clipped(
+                SANS,
+                Rect::new(lx, label.y, label.w, label.h),
+                app.name,
+                rgb(0xff, 0xff, 0xff),
+            );
+        }
+        self.wall.present_all();
+    }
+
+    fn task_rect(&self, i: usize) -> Rect {
+        Rect::new(
+            START_W + 12 + i as i32 * (TASK_W + 6),
+            4,
+            TASK_W,
+            PANEL_H - 8,
+        )
+    }
+
+    fn draw_panel(&mut self) {
+        let (w, h) = (self.panel.width as i32, self.panel.height as i32);
+        let menu_open = self.menu.is_some();
+        let hover = self.panel_hover;
+        let windows = self.windows.clone();
+        let clock = self.clock.clone();
+        let rects: Vec<Rect> = (0..windows.len()).map(|i| self.task_rect(i)).collect();
+        let mut c = self.panel.canvas();
+        c.fill_gradient(
+            Rect::new(0, 0, w, h),
+            rgb(0x24, 0x2b, 0x38),
+            rgb(0x16, 0x1b, 0x24),
+        );
+        c.fill_rect(Rect::new(0, 0, w, 1), rgb(0x3d, 0x47, 0x58));
+        // Start button.
+        let sb = Rect::new(6, 4, START_W, h - 8);
+        let bg = if menu_open {
+            ACCENT
+        } else if hover == Some(usize::MAX) {
+            rgb(0x3a, 0x45, 0x58)
+        } else {
+            rgb(0x2c, 0x35, 0x45)
+        };
+        c.fill_round_rect(sb, 5, bg);
+        c.fill_round_rect(
+            Rect::new(sb.x + 8, sb.y + 7, 14, 14),
+            3,
+            rgb(0x60, 0xa5, 0xfa),
+        );
+        c.text(
+            SANS_BOLD,
+            sb.x + 30,
+            sb.y + (sb.h - 16) / 2,
+            "Rux32",
+            rgb(0xff, 0xff, 0xff),
+        );
+        // Open windows.
+        let clock_w = SANS_BOLD.width(&clock) as i32 + 24;
+        for (i, win) in windows.iter().enumerate() {
+            let r = rects[i];
+            if r.right() > w - clock_w {
+                break;
+            }
+            let bg = if win.focused && !win.minimized {
+                rgb(0x3b, 0x5b, 0x96)
+            } else if hover == Some(i) {
+                rgb(0x34, 0x3e, 0x50)
+            } else {
+                rgb(0x26, 0x2e, 0x3c)
+            };
+            c.fill_round_rect(r, 4, bg);
+            if win.focused && !win.minimized {
+                c.fill_rect(
+                    Rect::new(r.x + 8, r.bottom() - 2, r.w - 16, 2),
+                    rgb(0x93, 0xc5, 0xfd),
+                );
+            }
+            let fg = if win.minimized {
+                rgb(0x9a, 0xa4, 0xb2)
+            } else {
+                rgb(0xf0, 0xf3, 0xf7)
+            };
+            c.text_clipped(
+                SANS,
+                Rect::new(r.x + 10, r.y, r.w - 16, r.h),
+                &win.title,
+                fg,
+            );
+        }
+        let cw = SANS_BOLD.width(&clock) as i32;
+        c.text(
+            SANS_BOLD,
+            w - cw - 12,
+            (h - 16) / 2,
+            &clock,
+            rgb(0xf0, 0xf3, 0xf7),
+        );
+        self.panel.present_all();
+    }
+
+    fn panel_hit(&self, x: i32, y: i32) -> Option<usize> {
+        if Rect::new(6, 4, START_W, PANEL_H - 8).contains(x, y) {
+            return Some(usize::MAX);
+        }
+        (0..self.windows.len()).find(|&i| self.task_rect(i).contains(x, y))
+    }
+
+    fn open_menu(&mut self, d: &mut Display) {
+        if self.menu.is_some() {
+            self.menu = None;
+            self.draw_panel();
+            return;
+        }
+        let h = self.apps.len() as i32 * MENU_ROW + 44 + 8;
+        let w = 240;
+        let y = self.wall.height as i32 - h - 4;
+        if let Ok(m) = d.create_window("Applications", 6, y, w as u32, h as u32, flags::POPUP) {
+            self.menu = Some(m);
+            self.menu_hover = None;
+            self.draw_menu();
+        }
+        self.draw_panel();
+    }
+
+    fn draw_menu(&mut self) {
+        let apps = self.apps.clone();
+        let hover = self.menu_hover;
+        let Some(m) = self.menu.as_mut() else { return };
+        let (w, h) = (m.width as i32, m.height as i32);
+        let mut c = m.canvas();
+        c.fill_rect(Rect::new(0, 0, w, h), rgb(0xc9, 0xce, 0xd6));
+        c.fill_rect(Rect::new(1, 1, w - 2, h - 2), PANEL_BG);
+        c.fill_gradient(
+            Rect::new(1, 1, w - 2, 40),
+            TITLE_ACTIVE_TOP,
+            TITLE_ACTIVE_BOTTOM,
+        );
+        c.text(SANS_BOLD, 14, 13, "Applications", TEXT_ON_ACCENT);
+        for (i, app) in apps.iter().enumerate() {
+            let row = Rect::new(5, 44 + i as i32 * MENU_ROW, w - 10, MENU_ROW);
+            let fg = if hover == Some(i) {
+                c.fill_round_rect(row, 4, ACCENT_LIGHT);
+                TEXT
+            } else {
+                TEXT
+            };
+            draw_icon(&mut c, app.icon, Rect::new(row.x + 6, row.y + 5, 24, 24));
+            c.text(SANS, row.x + 40, row.y + (MENU_ROW - 16) / 2, app.name, fg);
+        }
+        m.present_all();
+    }
+
+    fn menu_row(&self, y: i32) -> Option<usize> {
+        let i = (y - 44).div_euclid(MENU_ROW);
+        (y >= 44 && (i as usize) < self.apps.len()).then_some(i as usize)
+    }
+
+    fn event(&mut self, d: &mut Display, m: Msg) {
+        let wall = self.wall.id;
+        let panel = self.panel.id;
+        let menu = self.menu.as_ref().map(|w| w.id);
+        match m {
+            Msg::WindowList { windows } => {
+                self.windows = windows;
+                self.draw_panel();
+            }
+            Msg::Hotkey { code, .. } => match code {
+                key::LEFTMETA => self.open_menu(d),
+                _ if code == key::Q + 4 => {
+                    // Ctrl+Alt+T
+                    if let Some(app) = self.apps.iter().find(|a| a.path == "/bin/term") {
+                        launch(app);
+                    }
+                }
+                _ => {}
+            },
+            Msg::Focus { id, focused: false } if Some(id) == menu => {
+                self.menu = None;
+                self.draw_panel();
+            }
+            Msg::Key {
+                id,
+                code: key::ESC,
+                state: 1,
+                ..
+            } if Some(id) == menu => {
+                self.menu = None;
+                self.draw_panel();
+            }
+            Msg::Pointer {
+                id,
+                kind,
+                x,
+                y,
+                button: b,
+                ..
+            } if Some(id) == menu => match kind {
+                pointer::MOVE | pointer::LEAVE => {
+                    let h = if kind == pointer::LEAVE {
+                        None
+                    } else {
+                        self.menu_row(y)
+                    };
+                    if h != self.menu_hover {
+                        self.menu_hover = h;
+                        self.draw_menu();
+                    }
+                }
+                pointer::DOWN if b == button::LEFT => {
+                    if let Some(i) = self.menu_row(y) {
+                        let _ = x;
+                        launch(self.apps[i]);
+                        self.menu = None;
+                        self.draw_panel();
+                    }
+                }
+                _ => {}
+            },
+            Msg::Pointer {
+                id,
+                kind,
+                x,
+                y,
+                button: b,
+                ..
+            } if id == panel => match kind {
+                pointer::MOVE | pointer::LEAVE => {
+                    let h = if kind == pointer::LEAVE {
+                        None
+                    } else {
+                        self.panel_hit(x, y)
+                    };
+                    if h != self.panel_hover {
+                        self.panel_hover = h;
+                        self.draw_panel();
+                    }
+                }
+                pointer::DOWN if b == button::LEFT => match self.panel_hit(x, y) {
+                    Some(usize::MAX) => self.open_menu(d),
+                    Some(i) => {
+                        let w = &self.windows[i];
+                        let msg = if w.focused && !w.minimized {
+                            Msg::Minimize { wid: w.wid }
+                        } else {
+                            Msg::Activate { wid: w.wid }
+                        };
+                        let _ = d.send(&msg);
+                    }
+                    None => {}
+                },
+                _ => {}
+            },
+            Msg::Pointer {
+                id,
+                kind: pointer::DOWN,
+                x,
+                y,
+                button: b,
+                ..
+            } if id == wall => {
+                if self.menu.take().is_some() {
+                    self.draw_panel();
+                }
+                let hit = (0..self.apps.len()).find(|&i| self.icon_rect(i).contains(x, y));
+                let double = b == button::LEFT && self.icon_clicks.press(x, y);
+                if hit != self.selected_icon {
+                    self.selected_icon = hit;
+                    self.draw_wall();
+                }
+                if let (Some(i), true) = (hit, double) {
+                    launch(self.apps[i]);
+                }
+            }
+            Msg::Key {
+                id, code, state: 1, ..
+            } if id == wall => {
+                if let (key::ENTER, Some(i)) = (code, self.selected_icon) {
+                    launch(self.apps[i]);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+#[no_mangle]
+pub fn main() -> i32 {
+    let mut d = match Display::connect() {
+        Ok(d) => d,
+        Err(e) => {
+            eprintln!("desktop: cannot connect to the window server: {e}");
+            return 1;
+        }
+    };
+    let (w, h) = (d.width, d.height);
+    let wall = d
+        .create_window("Desktop", 0, 0, w, h - PANEL_H as u32, flags::BACKGROUND)
+        .expect("desktop window");
+    let panel = d
+        .create_window(
+            "Panel",
+            0,
+            (h - PANEL_H as u32) as i32,
+            w,
+            PANEL_H as u32,
+            flags::PANEL,
+        )
+        .expect("panel window");
+    let mut desk = Desktop {
+        apps: apps::installed(),
+        wall,
+        panel,
+        menu: None,
+        menu_hover: None,
+        selected_icon: None,
+        icon_clicks: ClickTracker::default(),
+        windows: Vec::new(),
+        panel_hover: None,
+        clock: clock_text(),
+        width: w as i32,
+    };
+    let _ = desk.width;
+    desk.draw_wall();
+    desk.draw_panel();
+    if !env::args().iter().any(|a| a == "--no-terminal") {
+        if let Some(app) = desk.apps.iter().find(|a| a.path == "/bin/term") {
+            launch(app);
+        }
+    }
+    loop {
+        d.wait(&[], 1000);
+        while let Some(m) = d.next_event() {
+            desk.event(&mut d, m);
+        }
+        if d.closed() {
+            return 0;
+        }
+        {
+            let now = clock_text();
+            if now != desk.clock {
+                desk.clock = now;
+                desk.draw_panel();
+            }
+        }
+        gui::reap_children();
+    }
+}

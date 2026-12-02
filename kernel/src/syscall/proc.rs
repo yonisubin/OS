@@ -213,9 +213,29 @@ pub fn mmap(addr: usize, len: usize, prot: u32, flags: u32, fd: i32, off: usize)
     }
     let len = page_round_up(len);
     let perm = prot_to_perm(prot);
-    // File mappings are private copies (MAP_SHARED of regular files is
-    // not supported for writing back).
-    let data = if flags & MAP_ANONYMOUS == 0 {
+    // Shared objects: device memory, memfds and shared anonymous memory.
+    let mut shared = None;
+    if flags & MAP_SHARED != 0 {
+        if !off.is_multiple_of(PAGE_SIZE) {
+            return Err(Errno::EINVAL);
+        }
+        if flags & MAP_ANONYMOUS != 0 {
+            shared = Some(crate::mm::shared::SharedPages::with_pages(len / PAGE_SIZE)?);
+        } else {
+            let file = sched::current().files.lock().get(fd)?;
+            if prot & PROT_WRITE != 0 && !file.writable() {
+                return Err(Errno::EACCES);
+            }
+            match file.inode.mmap_pages() {
+                Ok(p) => shared = Some(p),
+                Err(Errno::ENODEV) => {}
+                Err(e) => return Err(e),
+            }
+        }
+    }
+    // Other file mappings are private copies (MAP_SHARED of regular files
+    // is not supported for writing back).
+    let data = if shared.is_none() && flags & MAP_ANONYMOUS == 0 {
         let file = sched::current().files.lock().get(fd)?;
         if flags & MAP_SHARED != 0 && prot & PROT_WRITE != 0 {
             return Err(Errno::EINVAL);
@@ -237,12 +257,17 @@ pub fn mmap(addr: usize, len: usize, prot: u32, flags: u32, fd: i32, off: usize)
         } else {
             mm.find_free_range(len).ok_or(Errno::ENOMEM)?
         };
-        mm.add_vma(
-            start,
-            start + len,
-            if perm == 0 { 0 } else { perm },
-            crate::mm::aspace::VmaKind::Anon,
-        )?;
+        match shared {
+            Some(obj) => {
+                let pgoff = if flags & MAP_ANONYMOUS != 0 {
+                    0
+                } else {
+                    off / PAGE_SIZE
+                };
+                mm.add_shared_vma(start, start + len, perm, obj, pgoff)?
+            }
+            None => mm.add_vma(start, start + len, perm, crate::mm::aspace::VmaKind::Anon)?,
+        }
         if let Some(d) = &data {
             mm.load_bytes(start, d)?;
         }

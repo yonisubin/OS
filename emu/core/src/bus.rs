@@ -1,12 +1,26 @@
 //! Physical address space and devices, laid out like QEMU's `virt` board.
 
+use crate::blk::Blk;
+use crate::gpu::Gpu;
+use crate::input::Input;
+use crate::virtio::Mmio;
+
 pub const RAM_BASE: u32 = 0x8000_0000;
 pub const UART_BASE: u32 = 0x1000_0000;
 pub const UART_IRQ: u32 = 10;
+/// virtio-mmio slots: slot `n` is at `VIRTIO_BASE + n * 0x1000` with IRQ
+/// `VIRTIO_IRQ + n`, like QEMU's `virt` board (8 slots).
 pub const VIRTIO_BASE: u32 = 0x1000_1000;
 pub const VIRTIO_IRQ: u32 = 1;
-pub const NET_BASE: u32 = 0x1000_2000;
-pub const NET_IRQ: u32 = 2;
+pub const VIRTIO_SLOTS: u32 = 8;
+pub const BLK_SLOT: u32 = 0;
+/// The network card keeps slot 1 (see `virtio_net.rs`).
+pub const NET_SLOT: u32 = 1;
+pub const NET_BASE: u32 = VIRTIO_BASE + NET_SLOT * 0x1000;
+pub const NET_IRQ: u32 = VIRTIO_IRQ + NET_SLOT;
+pub const GPU_SLOT: u32 = 2;
+pub const KEYBOARD_SLOT: u32 = 3;
+pub const TABLET_SLOT: u32 = 4;
 pub const PLIC_BASE: u32 = 0x0c00_0000;
 pub const PLIC_SIZE: u32 = 0x60_0000;
 pub const RTC_BASE: u32 = 0x0010_1000;
@@ -174,202 +188,6 @@ impl Plic {
 }
 
 // ---------------------------------------------------------------------------
-// virtio-mmio block device (modern interface)
-
-#[derive(Default)]
-pub struct VirtioBlk {
-    pub disk: Vec<u8>,
-    /// 512-byte sectors written since the last `take_dirty`.
-    pub dirty: std::collections::BTreeSet<u64>,
-    status: u32,
-    features_sel: u32,
-    queue_sel: u32,
-    queue_num: u32,
-    queue_ready: u32,
-    desc: u64,
-    avail: u64,
-    used: u64,
-    last_avail: u16,
-    pub int_status: u32,
-    notified: bool,
-}
-
-impl VirtioBlk {
-    fn capacity(&self) -> u64 {
-        self.disk.len() as u64 / 512
-    }
-
-    fn read(&self, off: u32) -> u32 {
-        match off {
-            0x000 => 0x7472_6976,
-            0x004 => 2,
-            0x008 => {
-                if self.disk.is_empty() {
-                    0
-                } else {
-                    2
-                }
-            }
-            0x00c => 0x554d_4551,
-            0x010 => {
-                if self.features_sel == 1 {
-                    1 // VIRTIO_F_VERSION_1
-                } else {
-                    0
-                }
-            }
-            0x034 => 16,
-            0x038 => self.queue_num,
-            0x044 => self.queue_ready,
-            0x060 => self.int_status,
-            0x070 => self.status,
-            0x0fc => 0,
-            0x100 => self.capacity() as u32,
-            0x104 => (self.capacity() >> 32) as u32,
-            0x114 => 512 << 16, // blk_size (unused)
-            _ => 0,
-        }
-    }
-
-    fn write(&mut self, off: u32, v: u32) {
-        match off {
-            0x014 => self.features_sel = v,
-            0x030 => self.queue_sel = v,
-            0x038 => self.queue_num = v,
-            0x044 => self.queue_ready = v,
-            0x050 => self.notified = true,
-            0x064 => self.int_status &= !v,
-            0x070 => {
-                self.status = v;
-                if v == 0 {
-                    self.queue_ready = 0;
-                    self.last_avail = 0;
-                    self.int_status = 0;
-                }
-            }
-            0x080 => self.desc = (self.desc & !0xffff_ffff) | v as u64,
-            0x084 => self.desc = (self.desc & 0xffff_ffff) | (v as u64) << 32,
-            0x090 => self.avail = (self.avail & !0xffff_ffff) | v as u64,
-            0x094 => self.avail = (self.avail & 0xffff_ffff) | (v as u64) << 32,
-            0x0a0 => self.used = (self.used & !0xffff_ffff) | v as u64,
-            0x0a4 => self.used = (self.used & 0xffff_ffff) | (v as u64) << 32,
-            _ => {}
-        }
-    }
-
-    /// Processes requests made available by the driver (after a notify).
-    fn process(&mut self, ram: &mut [u8]) {
-        if !std::mem::take(&mut self.notified) || self.queue_ready == 0 || self.queue_num == 0 {
-            return;
-        }
-        let r16 = |ram: &[u8], a: u64| -> Option<u16> {
-            let o = a.checked_sub(RAM_BASE as u64)? as usize;
-            Some(u16::from_le_bytes(ram.get(o..o + 2)?.try_into().ok()?))
-        };
-        let r32 = |ram: &[u8], a: u64| -> Option<u32> {
-            let o = a.checked_sub(RAM_BASE as u64)? as usize;
-            Some(u32::from_le_bytes(ram.get(o..o + 4)?.try_into().ok()?))
-        };
-        let r64 = |ram: &[u8], a: u64| -> Option<u64> {
-            let o = a.checked_sub(RAM_BASE as u64)? as usize;
-            Some(u64::from_le_bytes(ram.get(o..o + 8)?.try_into().ok()?))
-        };
-        let w16 = |ram: &mut [u8], a: u64, v: u16| {
-            if let Some(o) = a.checked_sub(RAM_BASE as u64) {
-                if let Some(s) = ram.get_mut(o as usize..o as usize + 2) {
-                    s.copy_from_slice(&v.to_le_bytes());
-                }
-            }
-        };
-        let w32 = |ram: &mut [u8], a: u64, v: u32| {
-            if let Some(o) = a.checked_sub(RAM_BASE as u64) {
-                if let Some(s) = ram.get_mut(o as usize..o as usize + 4) {
-                    s.copy_from_slice(&v.to_le_bytes());
-                }
-            }
-        };
-        let n = self.queue_num as u64;
-        let Some(avail_idx) = r16(ram, self.avail + 2) else {
-            return;
-        };
-        while self.last_avail != avail_idx {
-            let Some(head) = r16(ram, self.avail + 4 + 2 * (self.last_avail as u64 % n)) else {
-                return;
-            };
-            // Walk the descriptor chain.
-            let mut chain = Vec::new();
-            let mut d = head as u64;
-            for _ in 0..n {
-                let base = self.desc + 16 * d;
-                let (Some(addr), Some(len), Some(flags), Some(next)) = (
-                    r64(ram, base),
-                    r32(ram, base + 8),
-                    r16(ram, base + 12),
-                    r16(ram, base + 14),
-                ) else {
-                    return;
-                };
-                chain.push((addr, len, flags));
-                if flags & 1 == 0 {
-                    break;
-                }
-                d = next as u64;
-            }
-            let mut written = 0u32;
-            let mut status = 0u8;
-            if chain.len() >= 2 {
-                let (haddr, _, _) = chain[0];
-                let kind = r32(ram, haddr).unwrap_or(99);
-                let sector = r64(ram, haddr + 8).unwrap_or(0);
-                let mut pos = sector * 512;
-                for &(addr, len, _) in &chain[1..chain.len() - 1] {
-                    let Some(o) = addr.checked_sub(RAM_BASE as u64) else {
-                        status = 1;
-                        break;
-                    };
-                    let (o, l) = (o as usize, len as usize);
-                    if o + l > ram.len() || pos as usize + l > self.disk.len() {
-                        status = 1;
-                        break;
-                    }
-                    match kind {
-                        0 => {
-                            ram[o..o + l]
-                                .copy_from_slice(&self.disk[pos as usize..pos as usize + l]);
-                            written += len;
-                        }
-                        1 => {
-                            self.disk[pos as usize..pos as usize + l]
-                                .copy_from_slice(&ram[o..o + l]);
-                            for s in pos / 512..(pos + len as u64).div_ceil(512) {
-                                self.dirty.insert(s);
-                            }
-                        }
-                        4 => {}          // flush
-                        _ => status = 2, // unsupported
-                    }
-                    pos += len as u64;
-                }
-                let (saddr, _, _) = chain[chain.len() - 1];
-                if let Some(o) = saddr.checked_sub(RAM_BASE as u64) {
-                    if let Some(b) = ram.get_mut(o as usize) {
-                        *b = status;
-                    }
-                }
-                written += 1;
-            }
-            let used_idx = r16(ram, self.used + 2).unwrap_or(0);
-            let slot = self.used + 4 + 8 * (used_idx as u64 % n);
-            w32(ram, slot, head as u32);
-            w32(ram, slot + 4, written);
-            w16(ram, self.used + 2, used_idx.wrapping_add(1));
-            self.last_avail = self.last_avail.wrapping_add(1);
-            self.int_status |= 1;
-        }
-    }
-}
-
-// ---------------------------------------------------------------------------
 // Bus
 
 /// Flat user memory for the user-mode runner (see `user.rs`).
@@ -398,7 +216,10 @@ pub struct Bus {
     pub user: Option<UserMem>,
     pub uart: Uart,
     pub plic: Plic,
-    pub blk: VirtioBlk,
+    pub blk: Mmio<Blk>,
+    pub gpu: Option<Mmio<Gpu>>,
+    pub keyboard: Option<Mmio<Input>>,
+    pub tablet: Option<Mmio<Input>>,
     pub net: Option<crate::virtio_net::VirtioNet>,
     /// Wall-clock time in ns since the epoch (for the RTC).
     pub realtime_ns: u64,
@@ -412,7 +233,10 @@ impl Bus {
             user: None,
             uart: Uart::default(),
             plic: Plic::default(),
-            blk: VirtioBlk::default(),
+            blk: Mmio::new(Blk::default()),
+            gpu: None,
+            keyboard: None,
+            tablet: None,
             net: None,
             realtime_ns: 0,
             power: Power::Running,
@@ -466,15 +290,25 @@ impl Bus {
         self.mmio_write(pa, size, v)
     }
 
-    fn mmio_read(&mut self, pa: u32, _size: u32) -> Option<u32> {
+    fn mmio_read(&mut self, pa: u32, size: u32) -> Option<u32> {
         match pa {
             UART_BASE..=0x1000_00ff => Some(self.uart.read(pa - UART_BASE) as u32),
-            VIRTIO_BASE..=0x1000_1fff => Some(self.blk.read(pa - VIRTIO_BASE)),
-            NET_BASE..=0x1000_2fff if self.net.is_some() => {
-                Some(self.net.as_mut().unwrap().read(pa - NET_BASE))
+            VIRTIO_BASE..=0x1000_8fff => {
+                let (slot, off) = ((pa - VIRTIO_BASE) >> 12, pa & 0xfff);
+                Some(match slot {
+                    BLK_SLOT => self.blk.read(off, size),
+                    NET_SLOT if self.net.is_some() => self.net.as_mut().unwrap().read(off),
+                    GPU_SLOT if self.gpu.is_some() => self.gpu.as_mut().unwrap().read(off, size),
+                    KEYBOARD_SLOT if self.keyboard.is_some() => {
+                        self.keyboard.as_mut().unwrap().read(off, size)
+                    }
+                    TABLET_SLOT if self.tablet.is_some() => {
+                        self.tablet.as_mut().unwrap().read(off, size)
+                    }
+                    // Empty slot: magic value, device id 0 ("no device").
+                    _ => (off == 0) as u32 * crate::virtio::MAGIC,
+                })
             }
-            // Other virtio slots QEMU would have: report "no device".
-            0x1000_2000..=0x1000_8fff => Some(if pa & 0xfff == 0 { 0x7472_6976 } else { 0 }),
             PLIC_BASE..=0x0c5f_ffff => Some(self.plic.read(pa - PLIC_BASE)),
             RTC_BASE..=0x0010_1fff => {
                 let t = self.realtime_ns;
@@ -489,21 +323,40 @@ impl Bus {
         }
     }
 
-    fn mmio_write(&mut self, pa: u32, _size: u32, v: u32) -> bool {
+    fn mmio_write(&mut self, pa: u32, size: u32, v: u32) -> bool {
         match pa {
             UART_BASE..=0x1000_00ff => self.uart.write(pa - UART_BASE, v as u8),
-            VIRTIO_BASE..=0x1000_1fff => {
-                self.blk.write(pa - VIRTIO_BASE, v);
-                self.blk.process(&mut self.ram);
-            }
-            NET_BASE..=0x1000_2fff if self.net.is_some() => {
-                let n = self.net.as_mut().unwrap();
-                n.write(pa - NET_BASE, v);
-                if n.tx_kick {
-                    n.process_tx(&mut self.ram);
+            VIRTIO_BASE..=0x1000_8fff => {
+                let (slot, off) = ((pa - VIRTIO_BASE) >> 12, pa & 0xfff);
+                let ram = &mut self.ram;
+                match slot {
+                    BLK_SLOT => self.blk.write(off, size, v, ram),
+                    NET_SLOT => {
+                        if let Some(n) = &mut self.net {
+                            n.write(off, v);
+                            if n.tx_kick {
+                                n.process_tx(ram);
+                            }
+                        }
+                    }
+                    GPU_SLOT => {
+                        if let Some(d) = &mut self.gpu {
+                            d.write(off, size, v, ram)
+                        }
+                    }
+                    KEYBOARD_SLOT => {
+                        if let Some(d) = &mut self.keyboard {
+                            d.write(off, size, v, ram)
+                        }
+                    }
+                    TABLET_SLOT => {
+                        if let Some(d) = &mut self.tablet {
+                            d.write(off, size, v, ram)
+                        }
+                    }
+                    _ => {}
                 }
             }
-            0x1000_2000..=0x1000_8fff => {}
             PLIC_BASE..=0x0c5f_ffff => self.plic.write(pa - PLIC_BASE, v),
             RTC_BASE..=0x0010_1fff => {}
             SYSCON_BASE..=0x0010_0fff => {
@@ -523,8 +376,14 @@ impl Bus {
     pub fn update_interrupts(&mut self) -> bool {
         let u = self.uart.irq();
         self.plic.set_level(UART_IRQ, u);
-        let b = self.blk.int_status != 0;
-        self.plic.set_level(VIRTIO_IRQ, b);
+        let b = self.blk.irq();
+        self.plic.set_level(VIRTIO_IRQ + BLK_SLOT, b);
+        let g = self.gpu.as_ref().is_some_and(|d| d.irq());
+        self.plic.set_level(VIRTIO_IRQ + GPU_SLOT, g);
+        let k = self.keyboard.as_ref().is_some_and(|d| d.irq());
+        self.plic.set_level(VIRTIO_IRQ + KEYBOARD_SLOT, k);
+        let t = self.tablet.as_ref().is_some_and(|d| d.irq());
+        self.plic.set_level(VIRTIO_IRQ + TABLET_SLOT, t);
         let n = self.net.as_ref().is_some_and(|n| n.int_status != 0);
         self.plic.set_level(NET_IRQ, n);
         self.plic.seip()

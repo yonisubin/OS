@@ -34,6 +34,21 @@ name = "fdt"
 version = "0.1.0"
 
 [[package]]
+name = "gfx"
+version = "0.1.0"
+
+[[package]]
+name = "gui"
+version = "0.1.0"
+dependencies = [
+ "abi",
+ "gfx",
+ "ulib",
+ "vt",
+ "wsproto",
+]
+
+[[package]]
 name = "kernel"
 version = "0.1.0"
 dependencies = [
@@ -67,6 +82,7 @@ dependencies = [
 name = "rux-emu-core"
 version = "0.1.0"
 dependencies = [
+ "fdt",
  "net",
 ]
 
@@ -99,6 +115,14 @@ dependencies = [
  "abi",
  "net",
 ]
+
+[[package]]
+name = "vt"
+version = "0.1.0"
+
+[[package]]
+name = "wsproto"
+version = "0.1.0"
 
 [[package]]
 name = "xtask"

@@ -4,6 +4,7 @@ mod fs;
 mod misc;
 mod net;
 mod proc;
+mod shm;
 
 use crate::arch::riscv32::trap::TrapFrame;
 use crate::error::{Errno, KResult};
@@ -183,6 +184,7 @@ fn call(n: usize, a: [usize; 6], tf: &mut TrapFrame) -> KResult<Ret> {
         nr::SHUTDOWN => v(net::shutdown(a[0] as i32, a[1] as u32)),
         nr::SENDMSG => v(net::sendmsg(a[0] as i32, a[1], a[2] as u32)),
         nr::RECVMSG => v(net::recvmsg(a[0] as i32, a[1], a[2] as u32)),
+        nr::MEMFD_CREATE => v(shm::memfd_create(a[0], a[1] as u32)),
         _ => Err(Errno::ENOSYS),
     }
 }

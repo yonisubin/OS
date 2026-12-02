@@ -10,11 +10,14 @@ extern crate alloc;
 
 pub mod dns;
 pub mod env;
+pub mod fb;
 pub mod fs;
 pub mod heap;
+pub mod input;
 pub mod io;
 pub mod net;
 pub mod process;
+pub mod shm;
 pub mod signal;
 pub mod sys;
 pub mod term;

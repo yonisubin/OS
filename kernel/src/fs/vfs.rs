@@ -69,6 +69,11 @@ pub trait Inode: Send + Sync + Any {
         Err(Errno::EINVAL)
     }
 
+    /// Pages for `mmap(MAP_SHARED)` of this object (framebuffers, memfds).
+    fn mmap_pages(&self) -> KResult<Arc<crate::mm::shared::SharedPages>> {
+        Err(Errno::ENODEV)
+    }
+
     fn lookup(&self, _name: &str) -> KResult<Arc<dyn Inode>> {
         Err(Errno::ENOTDIR)
     }

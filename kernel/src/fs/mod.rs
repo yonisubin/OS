@@ -6,9 +6,12 @@ pub mod bcache;
 pub mod dev;
 pub mod ext2fs;
 pub mod file;
+pub mod gfxdev;
+pub mod memfd;
 pub mod pipe;
 pub mod poll;
 pub mod procfs;
+pub mod pty;
 pub mod tmpfs;
 
 pub use file::{FdTable, File};
@@ -116,6 +119,22 @@ pub fn mount_standard() {
         devfs
             .create(&name, S_IFBLK | 0o660, dev::mkdev(254, i as u32), 0, 0)
             .unwrap();
+    }
+    let _ = devfs.create("pts", S_IFDIR | 0o755, 0, 0, 0);
+    for (path, rdev) in dev::extra_nodes() {
+        let mut dir: alloc::sync::Arc<dyn vfs::Inode> = devfs.clone();
+        let mut parts: alloc::vec::Vec<&str> = path.split('/').collect();
+        let name = parts.pop().unwrap_or_default();
+        for p in parts {
+            dir = match dir.lookup(p) {
+                Ok(d) => d,
+                Err(_) => match dir.create(p, S_IFDIR | 0o755, 0, 0, 0) {
+                    Ok(d) => d,
+                    Err(_) => continue,
+                },
+            };
+        }
+        let _ = dir.create(name, S_IFCHR | 0o666, rdev, 0, 0);
     }
     let _ = vfs::mount("/dev", devfs.clone(), "devtmpfs", "devtmpfs");
     let tmp = TmpFs::new_root();

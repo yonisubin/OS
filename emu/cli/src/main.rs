@@ -1,22 +1,34 @@
 //! rux-emu: boot Rux32 in the built-in RV32 emulator.
 //!
 //!   rux-emu [--disk disk.img] [--append "args"] [--mem MiB]
-//!           [--no-net] [--hostfwd tcp:[ADDR]:HOSTPORT-:GUESTPORT] kernel.elf
+//!           [--no-net] [--hostfwd tcp:[ADDR]:HOSTPORT-:GUESTPORT]
+//!           [--display WxH] [--input-script FILE] [--screenshot FILE] kernel.elf
 //!
 //! The console is the terminal (raw mode when interactive). Quit with
 //! Ctrl-A then X. Disk writes are saved back to the image file. The guest
 //! has a network card connected to a built-in gateway that reaches the
 //! internet through the host's sockets (see `hostnet.rs`).
+//!
+//! `--display` adds a virtio GPU, keyboard and tablet. There is no window
+//! yet: `--input-script` plays timed input events (see
+//! `rux_emu_core::script`) and `--screenshot` saves the screen as a PPM
+//! image when the machine stops.
 
 mod hostnet;
 
+use rux_emu_core::script::{self, Step};
 use rux_emu_core::{Config, Machine, RunState};
 use std::io::{IsTerminal, Read, Write};
 use std::sync::mpsc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 fn usage() -> ! {
-    eprintln!("usage: rux-emu --user prog [args]\n       rux-emu [--disk disk.img] [--append \"args\"] [--mem MiB] [--timeout secs]\n               [--no-net] [--hostfwd tcp:[addr]:hostport-:guestport] kernel.elf");
+    eprintln!(
+        "usage: rux-emu --user prog [args]\n       \
+         rux-emu [--disk disk.img] [--append \"args\"] [--mem MiB] [--timeout secs]\n               \
+         [--no-net] [--hostfwd tcp:[addr]:hostport-:guestport]\n               \
+         [--display WxH] [--input-script file] [--screenshot file.ppm] kernel.elf"
+    );
     std::process::exit(2);
 }
 
@@ -79,10 +91,23 @@ fn main() {
     let mut mem = 128u32;
     let mut kernel_path = None;
     let mut timeout: Option<f64> = None;
+    let mut display: Option<(u32, u32)> = None;
+    let mut script_path = None;
+    let mut screenshot_path: Option<String> = None;
     let mut net = true;
     let mut forwards = Vec::new();
     while let Some(a) = args.next() {
         match a.as_str() {
+            "--display" => {
+                let v = args.next().unwrap_or_else(|| usage());
+                display = Some(
+                    v.split_once('x')
+                        .and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)))
+                        .unwrap_or_else(|| usage()),
+                );
+            }
+            "--input-script" => script_path = Some(args.next().unwrap_or_else(|| usage())),
+            "--screenshot" => screenshot_path = Some(args.next().unwrap_or_else(|| usage())),
             "--no-net" => net = false,
             "--hostfwd" => {
                 let spec = args.next().unwrap_or_else(|| usage());
@@ -120,6 +145,30 @@ fn main() {
         })
     });
 
+    let steps: Vec<Step> = match &script_path {
+        Some(p) => {
+            let text = std::fs::read_to_string(p).unwrap_or_else(|e| {
+                eprintln!("rux-emu: {p}: {e}");
+                std::process::exit(1)
+            });
+            script::parse(&text).unwrap_or_else(|e| {
+                eprintln!("rux-emu: {p}: {e}");
+                std::process::exit(1)
+            })
+        }
+        None => Vec::new(),
+    };
+    if (script_path.is_some() || screenshot_path.is_some()) && display.is_none() {
+        display = Some((640, 480));
+    }
+    let shoot = |m: &Machine, path: &str| {
+        if let Some(img) = m.screenshot_ppm() {
+            if let Err(e) = std::fs::write(path, img) {
+                eprintln!("\r\nrux-emu: {path}: {e}");
+            }
+        }
+    };
+
     // Keyboard input thread.
     let (tx, rx) = mpsc::channel::<Vec<u8>>();
     std::thread::spawn(move || {
@@ -153,12 +202,16 @@ fn main() {
     let start = Instant::now();
     let mut out = std::io::stdout();
     let mut ctrl_a = false;
+    let mut next_step = 0; // scripts keep their timeline across reboots
+    let mut base_ms = 0u64; // start of the current stretch (after a `wait`)
+    let mut console_tail: Vec<u8> = Vec::new();
     'boot: loop {
         let cfg = Config {
             kernel: kernel.clone(),
             disk: disk.clone(),
             bootargs: append.clone(),
             ram_mb: mem,
+            display,
             net,
         };
         let mut m = Machine::new(&cfg).unwrap_or_else(|e| {
@@ -185,7 +238,30 @@ fn main() {
                 }
             }
         };
+        let finish = |m: &Machine| {
+            if let Some(p) = &screenshot_path {
+                shoot(m, p);
+            }
+        };
         loop {
+            // Scripted input that is due.
+            let now_ms = start.elapsed().as_millis() as u64;
+            while let Some(s) = steps.get(next_step).filter(|s| base_ms + s.at_ms <= now_ms) {
+                if let script::Action::WaitOutput(text) = &s.action {
+                    let found = console_tail
+                        .windows(text.len().max(1))
+                        .any(|w| w == text.as_bytes());
+                    if !found {
+                        break;
+                    }
+                    console_tail.clear();
+                    base_ms = now_ms;
+                }
+                if let Some(path) = script::apply(&mut m, &s.action) {
+                    shoot(&m, &path);
+                }
+                next_step += 1;
+            }
             // Input.
             let mut wait = Duration::ZERO;
             loop {
@@ -202,6 +278,7 @@ fn main() {
                         ctrl_a = false;
                         if b == b'x' || b == b'X' {
                             save(&mut m);
+                            finish(&m);
                             drop(raw);
                             println!("\r\nrux-emu: terminated");
                             return;
@@ -218,6 +295,7 @@ fn main() {
             }
             if timeout.is_some_and(|t| start.elapsed().as_secs_f64() > t) {
                 save(&mut m);
+                finish(&m);
                 drop(raw);
                 eprintln!("\r\nrux-emu: timed out");
                 std::process::exit(124);
@@ -230,6 +308,16 @@ fn main() {
             let state = m.run(200_000, mono, real);
             let o = m.take_output();
             if !o.is_empty() {
+                if steps
+                    .iter()
+                    .any(|s| matches!(s.action, script::Action::WaitOutput(_)))
+                {
+                    console_tail.extend_from_slice(&o);
+                    let len = console_tail.len();
+                    if len > 8192 {
+                        console_tail.drain(..len - 8192);
+                    }
+                }
                 let _ = out.write_all(&o);
                 let _ = out.flush();
             }
@@ -240,7 +328,14 @@ fn main() {
                 RunState::Running => {}
                 RunState::Idle { wake_at_ns } => {
                     let now = start.elapsed().as_nanos() as u64;
-                    let d = Duration::from_nanos(wake_at_ns.saturating_sub(now).min(50_000_000));
+                    let mut wake = wake_at_ns;
+                    if let Some(s) = steps
+                        .get(next_step)
+                        .filter(|s| !matches!(s.action, script::Action::WaitOutput(_)))
+                    {
+                        wake = wake.min((base_ms + s.at_ms) * 1_000_000);
+                    }
+                    let d = Duration::from_nanos(wake.saturating_sub(now).min(50_000_000));
                     // Sleep until the next timer event or keyboard input.
                     if let Ok(bytes) = rx.recv_timeout(d) {
                         m.push_input(&bytes);
@@ -248,6 +343,7 @@ fn main() {
                 }
                 RunState::PowerOff => {
                     save(&mut m);
+                    finish(&m);
                     break 'boot;
                 }
                 RunState::Reboot => {

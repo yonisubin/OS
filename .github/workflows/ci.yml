@@ -18,9 +18,9 @@ jobs:
       - name: Clippy (kernel, ktest build)
         run: cargo clippy --package kernel --target riscv32imac-unknown-none-elf --features ktest -- -D warnings
       - name: Clippy (user space)
-        run: cargo clippy --package ulib --package apps --target riscv32imac-unknown-none-elf -- -D warnings
+        run: cargo clippy --package ulib --package apps --package gui --target riscv32imac-unknown-none-elf -- -D warnings
       - name: Clippy (host tools and emulator)
-        run: cargo clippy --workspace --exclude kernel --exclude ulib --exclude apps --all-targets -- -D warnings
+        run: cargo clippy --workspace --exclude kernel --exclude ulib --exclude apps --exclude gui --all-targets -- -D warnings
 
   test-qemu:
     runs-on: ubuntu-24.04

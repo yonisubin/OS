@@ -3,7 +3,7 @@
 const VERSION = "__RUX32_VERSION__";
 const CACHE = "rux32-" + VERSION;
 const FILES = [
-  "./", "index.html", "style.css", "terminal.js", "app.js", "worker.js",
+  "./", "index.html", "style.css", "terminal.js", "display.js", "app.js", "worker.js",
   "manifest.json", "icon.svg", "version.json", "rux-emu.wasm", "kernel.elf", "disk.sparse",
 ];
 

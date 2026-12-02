@@ -8,6 +8,9 @@ let base = null; // { version, ram_mb }
 let timer = null;
 let running = false;
 let selftest = null; // { text: "" } while a self-test runs
+let display = [0, 0]; // requested display size (0 x 0 = none)
+let screenCtx = null; // OffscreenCanvas 2D context from the page, if any
+let screenActive = false; // something other than black was drawn
 const pendingBlocks = new Set();
 let lastPersist = 0;
 
@@ -98,11 +101,54 @@ async function boot(bootargs) {
   const k = copyIn(new Uint8Array(kernel));
   const d = copyIn(disk);
   const a = copyIn(new TextEncoder().encode(bootargs || ""));
+  wasm.machine_set_display(display[0], display[1]);
   const ok = wasm.machine_new(k[0], k[1], d[0], d[1], a[0], a[1], base.ram_mb);
   wasm.wasm_free(k[0], k[1]); wasm.wasm_free(d[0], d[1]); wasm.wasm_free(a[0], a[1]);
   if (!ok) { status("Could not start the kernel", "bad"); return; }
+  announceDisplay();
   status("Running", "ok");
   start();
+}
+
+// ---- display ----
+function announceDisplay() {
+  const width = wasm.display_width(), height = wasm.display_height();
+  if (screenCtx) {
+    screenCtx.canvas.width = width;
+    screenCtx.canvas.height = height;
+  }
+  screenActive = false;
+  post({ type: "display", width, height });
+}
+
+function drawDamage() {
+  const n = wasm.display_damage();
+  if (!n) return;
+  const rects = Array.from(new Uint32Array(wasm.memory.buffer, wasm.damage_ptr(), n * 4));
+  const frames = [];
+  for (let i = 0; i < n; i++) {
+    const [x, y, w, h] = rects.slice(4 * i, 4 * i + 4);
+    const p = wasm.display_rect(x, y, w, h);
+    const data = new Uint8ClampedArray(wasm.memory.buffer.slice(p, p + w * h * 4));
+    if (!screenActive) {
+      // Tell the page once the guest draws something (the desktop started).
+      for (let k = 0; k < data.length; k += 4 * 61) {
+        if (data[k] | data[k + 1] | data[k + 2]) {
+          screenActive = true;
+          post({ type: "display-active" });
+          break;
+        }
+      }
+    }
+    if (screenCtx) screenCtx.putImageData(new ImageData(data, w, h), x, y);
+    else frames.push({ x, y, w, h, data });
+  }
+  if (frames.length) post({ type: "frame", rects: frames }, frames.map((f) => f.data.buffer));
+}
+
+/// Runs the machine soon after input, even if it was idle.
+function kick() {
+  if (running && timer) { clearTimeout(timer); timer = null; soon(); }
 }
 
 function reboot(bootargs) {
@@ -110,6 +156,7 @@ function reboot(bootargs) {
   const a = copyIn(new TextEncoder().encode(bootargs ?? "quiet"));
   wasm.machine_reboot(a[0], a[1]);
   wasm.wasm_free(a[0], a[1]);
+  announceDisplay();
   status(selftest ? "Running self-test…" : "Running", selftest ? "" : "ok");
   start();
 }
@@ -206,6 +253,7 @@ function loop() {
     if (st !== 0) break;
   }
   drainOutput();
+  drawDamage();
   pumpHttp();
   collectDirty();
   if (performance.now() - lastPersist > 1000) { lastPersist = performance.now(); persist(); }
@@ -248,15 +296,30 @@ const QUIET = () => ("quiet init.autologin=user net.proxy=http://10.0.2.2:3128 "
 self.onmessage = async (e) => {
   const m = e.data;
   switch (m.type) {
+    case "canvas":
+      screenCtx = m.canvas.getContext("2d");
+      break;
+    case "key":
+      if (wasm) { wasm.input_key(m.code, m.down ? 1 : 0); kick(); }
+      break;
+    case "pointer":
+      if (wasm) { wasm.input_pointer(m.x, m.y); kick(); }
+      break;
+    case "button":
+      if (wasm) { wasm.input_button(m.button, m.down ? 1 : 0); kick(); }
+      break;
+    case "wheel":
+      if (wasm) { wasm.input_wheel(m.delta); kick(); }
+      break;
     case "start":
+      if (m.display) display = m.display;
       ttyArgs = m.ttyArgs || "";
       try { await boot(QUIET()); } catch (err) { status("Failed to start: " + err.message, "bad"); }
       break;
     case "input":
       if (!wasm) return;
       { const a = copyIn(m.data); wasm.machine_input(a[0], a[1]); wasm.wasm_free(a[0], a[1]); }
-      if (running && timer) { clearTimeout(timer); timer = null; soon(); }
-      else if (!running) { /* powered off */ }
+      kick();
       break;
     case "reboot":
       if (wasm) { await persist(); reboot(QUIET()); }

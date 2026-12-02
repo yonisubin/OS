@@ -3,11 +3,16 @@
 //! JavaScript copies inputs into buffers obtained from `wasm_alloc`, then
 //! drives the machine with `machine_run` and reads output and dirty disk
 //! sectors from linear memory. See `web/worker.js`.
+//!
+//! With a display (`machine_set_display` before `machine_new`), the worker
+//! polls `display_damage` after each slice, copies each changed rectangle
+//! as RGBA with `display_rect`, and forwards keyboard and pointer events
+//! with `input_key`, `input_pointer`, `input_button` and `input_wheel`.
 
 mod webnet;
 
 use rux_emu_core::netgw::Event;
-use rux_emu_core::{Config, Machine, RunState};
+use rux_emu_core::{Config, Machine, Rect, RunState};
 use std::cell::RefCell;
 
 /// Connects a new machine's network card to the browser backend.
@@ -21,9 +26,15 @@ struct State {
     kernel: Vec<u8>,
     bootargs: String,
     ram_mb: u32,
+    /// Display size for the next boot (0 x 0 = no display).
+    display: (u32, u32),
     output: Vec<u8>,
     dirty: Vec<u32>,
     wake_at_ms: f64,
+    /// Changed screen rectangles as (x, y, w, h) quadruples.
+    damage: Vec<u32>,
+    /// RGBA pixels of the last `display_rect`.
+    pixels: Vec<u8>,
 }
 
 thread_local! {
@@ -32,9 +43,12 @@ thread_local! {
         kernel: Vec::new(),
         bootargs: String::new(),
         ram_mb: 64,
+        display: (0, 0),
         output: Vec::new(),
         dirty: Vec::new(),
         wake_at_ms: 0.0,
+        damage: Vec::new(),
+        pixels: Vec::new(),
     }) };
 }
 
@@ -99,6 +113,7 @@ pub unsafe extern "C" fn machine_new(
             disk: (!disk.is_empty()).then_some(disk),
             bootargs: s.bootargs.clone(),
             ram_mb,
+            display: (s.display.0 > 0).then_some(s.display),
             net: true,
         };
         match Machine::new(&cfg) {
@@ -136,6 +151,7 @@ pub unsafe extern "C" fn machine_reboot(args: *const u8, args_len: usize) -> u32
             disk,
             bootargs: s.bootargs.clone(),
             ram_mb: s.ram_mb,
+            display: (s.display.0 > 0).then_some(s.display),
             net: true,
         };
         match Machine::new(&cfg) {
@@ -253,6 +269,92 @@ pub extern "C" fn disk_ptr() -> *const u8 {
 #[no_mangle]
 pub extern "C" fn disk_len() -> usize {
     STATE.with(|s| s.borrow().machine.as_ref().map_or(0, |m| m.disk().len()))
+}
+
+// ---------------------------------------------------------------------------
+// Display and input
+
+/// Sets the display size used by the next `machine_new`/`machine_reboot`
+/// (0 x 0 = no display).
+#[no_mangle]
+pub extern "C" fn machine_set_display(width: u32, height: u32) {
+    STATE.with(|s| s.borrow_mut().display = (width, height));
+}
+
+fn with_machine<R>(default: R, f: impl FnOnce(&mut Machine) -> R) -> R {
+    STATE.with(|s| s.borrow_mut().machine.as_mut().map_or(default, f))
+}
+
+/// Display width in pixels (0 without a display).
+#[no_mangle]
+pub extern "C" fn display_width() -> u32 {
+    with_machine(0, |m| m.display_size().map_or(0, |d| d.0))
+}
+
+#[no_mangle]
+pub extern "C" fn display_height() -> u32 {
+    with_machine(0, |m| m.display_size().map_or(0, |d| d.1))
+}
+
+/// Collects the screen areas changed since the last call; returns how many
+/// rectangles there are (x, y, w, h as u32s at `damage_ptr()`).
+#[no_mangle]
+pub extern "C" fn display_damage() -> usize {
+    STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        let s = &mut *s;
+        s.damage.clear();
+        if let Some(m) = s.machine.as_mut() {
+            for r in m.take_damage() {
+                s.damage.extend([r.x, r.y, r.w, r.h]);
+            }
+        }
+        s.damage.len() / 4
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn damage_ptr() -> *const u32 {
+    STATE.with(|s| s.borrow().damage.as_ptr())
+}
+
+/// Renders a screen rectangle (with the cursor) as RGBA; returns a pointer
+/// to `w * h * 4` bytes, valid until the next call.
+#[no_mangle]
+pub extern "C" fn display_rect(x: u32, y: u32, w: u32, h: u32) -> *const u8 {
+    STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        let s = &mut *s;
+        s.pixels.clear();
+        if let Some(g) = s.machine.as_ref().and_then(|m| m.gpu()) {
+            g.render_rgba(Rect::new(x, y, w, h), &mut s.pixels);
+        }
+        s.pixels.as_ptr()
+    })
+}
+
+/// Presses (`down` = 1) or releases a key (Linux key code).
+#[no_mangle]
+pub extern "C" fn input_key(code: u32, down: u32) {
+    with_machine((), |m| m.key(code as u16, down != 0));
+}
+
+/// Moves the pointer to pixel (x, y).
+#[no_mangle]
+pub extern "C" fn input_pointer(x: u32, y: u32) {
+    with_machine((), |m| m.pointer_move(x, y));
+}
+
+/// Presses or releases a pointer button (0x110 left, 0x111 right, 0x112
+/// middle).
+#[no_mangle]
+pub extern "C" fn input_button(button: u32, down: u32) {
+    with_machine((), |m| m.pointer_button(button as u16, down != 0));
+}
+
+#[no_mangle]
+pub extern "C" fn input_wheel(delta: i32) {
+    with_machine((), |m| m.wheel(delta));
 }
 
 // ---- the browser network backend (see webnet.rs) ----

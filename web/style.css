@@ -128,3 +128,15 @@ button.on { background: var(--accent); color: #fff; border-color: var(--accent);
   .bar { gap: 8px; padding: 8px 16px; }
   .status { order: 3; flex-basis: 100%; }
 }
+.screen-wrap {
+  position: absolute; inset: 0;
+  display: grid; place-items: center;
+  background: #000;
+}
+.screen-wrap[hidden] { display: none; }
+.screen {
+  display: block;
+  image-rendering: pixelated;
+  touch-action: none;
+  outline: none;
+}

@@ -19,8 +19,26 @@ pub const DEV_FULL: u32 = mkdev(1, 7);
 pub const DEV_TTY: u32 = mkdev(5, 0);
 pub const DEV_CONSOLE: u32 = mkdev(5, 1);
 pub const DEV_TTY0: u32 = mkdev(4, 0);
+pub const DEV_PTMX: u32 = mkdev(5, 2);
 
 static BLOCK_DEVICES: SpinLock<Vec<(u32, Arc<dyn Inode>)>> = SpinLock::new(Vec::new());
+
+static CHAR_DEVICES: SpinLock<Vec<(u32, Arc<dyn Inode>)>> = SpinLock::new(Vec::new());
+/// Device nodes added by drivers: (path below /dev, rdev).
+static EXTRA_NODES: SpinLock<Vec<(alloc::string::String, u32)>> = SpinLock::new(Vec::new());
+
+/// Registers a character device (e.g. the framebuffer) as `/dev/<path>`.
+pub fn register_char(path: &str, rdev: u32, dev: Arc<dyn Inode>) {
+    CHAR_DEVICES.lock().push((rdev, dev));
+    EXTRA_NODES
+        .lock()
+        .push((alloc::string::String::from(path), rdev));
+}
+
+/// Driver-registered nodes (see `register_char`).
+pub fn extra_nodes() -> Vec<(alloc::string::String, u32)> {
+    EXTRA_NODES.lock().clone()
+}
 
 /// Registers a block device (e.g. a virtio disk) under `rdev`.
 pub fn register_block(rdev: u32, dev: Arc<dyn Inode>) {
@@ -35,13 +53,23 @@ pub fn open_device(rdev: u32) -> KResult<Arc<dyn Inode>> {
         DEV_RANDOM | DEV_URANDOM => Arc::new(Random),
         DEV_FULL => Arc::new(Full),
         DEV_TTY | DEV_CONSOLE | DEV_TTY0 => crate::tty::console_tty(),
+        DEV_PTMX => return super::pty::open_master(),
+        _ if rdev >> 8 == super::pty::PTS_MAJOR => return super::pty::slave(rdev & 0xff),
         _ => {
-            return BLOCK_DEVICES
+            let found = BLOCK_DEVICES
                 .lock()
                 .iter()
                 .find(|(r, _)| *r == rdev)
-                .map(|(_, d)| d.clone())
-                .ok_or(Errno::ENXIO)
+                .map(|(_, d)| d.clone());
+            return found
+                .or_else(|| {
+                    CHAR_DEVICES
+                        .lock()
+                        .iter()
+                        .find(|(r, _)| *r == rdev)
+                        .map(|(_, d)| d.clone())
+                })
+                .ok_or(Errno::ENXIO);
         }
     })
 }
@@ -56,6 +84,7 @@ pub const NODES: &[(&str, u32, u32, u32)] = &[
     ("tty", S_IFCHR, DEV_TTY, 0o666),
     ("console", S_IFCHR, DEV_CONSOLE, 0o620),
     ("tty0", S_IFCHR, DEV_TTY0, 0o620),
+    ("ptmx", S_IFCHR, DEV_PTMX, 0o666),
 ];
 
 fn chr_stat(rdev: u32, mode: u32) -> abi::Stat {

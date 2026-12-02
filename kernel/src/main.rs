@@ -145,19 +145,28 @@ pub extern "C" fn kmain(hart_id: usize, dtb: usize) -> ! {
             console::enable_rx_interrupt();
         }
     }
-    // virtio devices: block and network.
+    // virtio devices: disks, network, the display and input devices.
+    let fb_size = fdt
+        .bootargs()
+        .unwrap_or("")
+        .split_whitespace()
+        .find_map(|a| {
+            let (w, h) = a.strip_prefix("fb=")?.split_once('x')?;
+            Some((w.parse().ok()?, h.parse().ok()?))
+        });
     for node in fdt.all_compatible("virtio,mmio") {
         let Some((base, size)) = node.reg().next() else {
             continue;
         };
         let va = mm::paging::map_mmio(base as usize, size as usize);
+        let irq = node.interrupt();
         // SAFETY: the DTB describes a virtio-mmio device there, now mapped.
         if let Some(disk) = unsafe { drivers::virtio::blk::VirtioBlk::probe(va) } {
             kinfo!(
                 "disk   : virtio-blk at {base:#x}, {} MiB",
                 (disk.capacity * 512) >> 20
             );
-            if let Some(irq) = node.interrupt() {
+            if let Some(irq) = irq {
                 drivers::plic::enable(irq, drivers::virtio::blk::interrupt);
             }
             fs::add_disk(disk);
@@ -171,6 +180,34 @@ pub extern "C" fn kmain(hart_id: usize, dtb: usize) -> ! {
             kinfo!(
                 "net    : {name}: virtio-net at {base:#x}, MAC {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
                 m[0], m[1], m[2], m[3], m[4], m[5]
+            );
+        // SAFETY: as above.
+        } else if let Some(gpu) = unsafe { drivers::virtio::gpu::Gpu::probe(va, fb_size) } {
+            kinfo!(
+                "display: virtio-gpu at {base:#x}, {}x{}",
+                gpu.info.width,
+                gpu.info.height
+            );
+            if let Some(irq) = irq {
+                drivers::plic::enable(irq, drivers::virtio::gpu::interrupt);
+            }
+            fs::dev::register_char(
+                "fb0",
+                fs::dev::mkdev(fs::gfxdev::FB_MAJOR, 0),
+                alloc::sync::Arc::new(fs::gfxdev::FbDevice(gpu)),
+            );
+        // SAFETY: as above.
+        } else if let Some(dev) = unsafe { drivers::virtio::input::InputDevice::probe(va) } {
+            let n = drivers::virtio::input::devices().len() as u32 - 1;
+            kinfo!("input  : event{n}: {} at {base:#x}", dev.name);
+            if let Some(irq) = irq {
+                drivers::plic::enable(irq, drivers::virtio::input::interrupt);
+            }
+            let minor = fs::gfxdev::EVENT_MINOR_BASE + n;
+            fs::dev::register_char(
+                &alloc::format!("input/event{n}"),
+                fs::dev::mkdev(fs::gfxdev::INPUT_MAJOR, minor),
+                alloc::sync::Arc::new(fs::gfxdev::EventDevice { dev, minor }),
             );
         }
     }

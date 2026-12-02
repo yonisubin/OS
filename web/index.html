@@ -16,6 +16,7 @@
   <div class="brand"><span class="logo" aria-hidden="true">R</span><span>Rux32</span></div>
   <div class="status" id="status" role="status" aria-live="polite">Loading…</div>
   <nav class="actions">
+    <button id="btn-view" type="button" title="Switch between the serial terminal and the graphical screen" hidden>Screen</button>
     <button id="btn-selftest" type="button" title="Boot in test mode and run the in-guest test suite">Run self-test</button>
     <button id="btn-reboot" type="button">Reboot</button>
     <button id="btn-reset" type="button" title="Discard your changes to the disk">Reset disk</button>
@@ -23,9 +24,11 @@
 </header>
 <main class="term-wrap">
   <div id="term" class="term" tabindex="0" aria-label="Rux32 terminal"></div>
+  <div id="screen-wrap" class="screen-wrap" hidden><canvas id="screen" class="screen" aria-label="Rux32 screen"></canvas></div>
   <textarea id="kbd" class="kbd" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" aria-label="Terminal input"></textarea>
 </main>
 <div class="keys" id="keys" role="toolbar" aria-label="Extra keys">
+  <button data-action="kbd" type="button" aria-label="Show or hide the keyboard" title="Keyboard">⌨</button>
   <button data-mod="ctrl" type="button">Ctrl</button>
   <button data-key="esc" type="button">Esc</button>
   <button data-key="tab" type="button">Tab</button>
@@ -47,6 +50,7 @@
   <button data-key="pgdn" type="button" aria-label="Page down">PgDn</button>
 </div>
 <script src="terminal.js"></script>
+<script src="display.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

@@ -108,7 +108,7 @@ This document tracks the kernel's actual design. It grows with each milestone; [
   - Supervisor and user modes, delegated traps and interrupts (SEI, SSI, STI), `sret`, `wfi`, and `sfence.vma`.
   - Sv32 translation with a 256-entry TLB. Accessed/dirty bits must already be set (the kernel always sets them).
 - **No M-mode.** The emulator answers the SBI calls itself (base, TIME, DBCN, SRST, legacy console) and starts the kernel in S-mode with a device tree it generates (`fdt.rs`).
-- **Devices** (`bus.rs`): RAM at `0x8000_0000`, NS16550A UART, PLIC, a modern virtio-mmio block device, the Goldfish RTC, and the sifive test/syscon device. Addresses match QEMU `virt`, so the same kernel binary runs on both.
+- **Devices** (`bus.rs`): RAM at `0x8000_0000`, NS16550A UART, PLIC, modern virtio-mmio devices (`virtio.rs`: block, and with `--display` a GPU, keyboard and tablet; see [GUI.md](GUI.md)), the Goldfish RTC, and the sifive test/syscon device. Addresses match QEMU `virt`, so the same kernel binary runs on both.
 - **Time.** The `time` CSR follows the host's monotonic clock at 10 MHz. When the guest executes `wfi`, `run()` returns `Idle { wake_at_ns }` so the host can sleep until the next timer event or keypress.
 - **Disk.** Written sectors are tracked (`take_dirty_sectors`). The CLI writes them back to the image file; the browser stores them in IndexedDB.
 - **Testing.** `cargo xtask test --emu` runs the whole suite on rux-emu, and CI runs it on both QEMU and rux-emu.
@@ -381,6 +381,8 @@ Tests:
 | `crates/textkit` | Regex, hashes, DEFLATE/gzip, float maths (shared by programs) |
 | `tests/utils/` | Golden tests for user programs (`cargo xtask utils-test`) |
 | `xtask/` | `cargo xtask build/run/test` |
+| `kernel/src/drivers/virtio/{gpu,input}.rs`, `kernel/src/fs/{gfxdev,memfd,pty}.rs`, `kernel/src/mm/shared.rs` | Graphics devices, memfds, pseudo-terminals, shared mappings (see GUI.md) |
+| `crates/gfx`, `crates/wsproto`, `crates/vt`, `user/gui` | Drawing and fonts, window protocol, terminal emulation, the window server, desktop and applications (see GUI.md) |
 
 ## Planned subsystems
 

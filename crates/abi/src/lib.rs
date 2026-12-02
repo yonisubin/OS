@@ -102,6 +102,7 @@ pub mod nr {
     pub const PRLIMIT64: usize = 261;
     pub const RENAMEAT2: usize = 276;
     pub const GETRANDOM: usize = 278;
+    pub const MEMFD_CREATE: usize = 279;
 }
 
 /// Error numbers (returned negated in a0).
@@ -535,6 +536,10 @@ pub mod ioctl {
     pub const TIOCSPGRP: u32 = 0x5410;
     pub const TIOCGWINSZ: u32 = 0x5413;
     pub const TIOCSWINSZ: u32 = 0x5414;
+    /// Number of a pty master's slave (`/dev/pts/N`).
+    pub const TIOCGPTN: u32 = 0x8004_5430;
+    /// Locks or unlocks a pty slave (accepted, no effect).
+    pub const TIOCSPTLCK: u32 = 0x4004_5431;
 }
 
 /// Terminal attributes (subset of POSIX `termios`).
@@ -891,4 +896,161 @@ pub mod net {
         pub onoff: i32,
         pub linger: i32,
     }
+}
+
+/// Framebuffer device (`/dev/fb0`). Pixels are 32-bit `0x00RRGGBB`, rows
+/// `stride` bytes apart; `mmap(MAP_SHARED)` maps them. Changes become
+/// visible after `FBIO_FLUSH`. See docs/GUI.md.
+pub mod fb {
+    /// Fills an [`FbInfo`].
+    pub const FBIO_GET_INFO: u32 = 0x4680;
+    /// Shows the [`FbRect`] the argument points to.
+    pub const FBIO_FLUSH: u32 = 0x4681;
+    /// Sets the hardware cursor image from a [`FbCursorImage`] (a width of
+    /// 0 hides the cursor).
+    pub const FBIO_CURSOR_IMAGE: u32 = 0x4682;
+    /// Moves the hardware cursor (argument: [`FbPoint`]).
+    pub const FBIO_CURSOR_MOVE: u32 = 0x4683;
+    /// Largest cursor image (the virtio GPU's fixed size).
+    pub const CURSOR_MAX: u32 = 64;
+
+    #[repr(C)]
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+    pub struct FbInfo {
+        pub width: u32,
+        pub height: u32,
+        /// Bytes per row.
+        pub stride: u32,
+        pub bits_per_pixel: u32,
+        /// Bytes to map.
+        pub size: u32,
+    }
+
+    #[repr(C)]
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+    pub struct FbRect {
+        pub x: u32,
+        pub y: u32,
+        pub w: u32,
+        pub h: u32,
+    }
+
+    #[repr(C)]
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+    pub struct FbPoint {
+        pub x: u32,
+        pub y: u32,
+    }
+
+    #[repr(C)]
+    #[derive(Debug, Clone, Copy, Default)]
+    pub struct FbCursorImage {
+        pub width: u32,
+        pub height: u32,
+        pub hot_x: u32,
+        pub hot_y: u32,
+        /// User address of `width * height` pixels, `0xAARRGGBB`.
+        pub pixels: usize,
+    }
+}
+
+/// Input devices (`/dev/input/event*`), Linux evdev compatible.
+pub mod input {
+    /// One event as read from an event device (16 bytes).
+    #[repr(C)]
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+    pub struct InputEvent {
+        pub sec: u32,
+        pub usec: u32,
+        pub kind: u16,
+        pub code: u16,
+        pub value: i32,
+    }
+
+    /// Range of an absolute axis (`EVIOCGABS`).
+    #[repr(C)]
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+    pub struct AbsInfo {
+        pub value: i32,
+        pub minimum: i32,
+        pub maximum: i32,
+        pub fuzz: i32,
+        pub flat: i32,
+        pub resolution: i32,
+    }
+
+    pub const EV_SYN: u16 = 0x00;
+    pub const EV_KEY: u16 = 0x01;
+    pub const EV_REL: u16 = 0x02;
+    pub const EV_ABS: u16 = 0x03;
+    pub const SYN_REPORT: u16 = 0;
+    pub const REL_X: u16 = 0;
+    pub const REL_Y: u16 = 1;
+    pub const REL_WHEEL: u16 = 8;
+    pub const ABS_X: u16 = 0;
+    pub const ABS_Y: u16 = 1;
+    pub const BTN_LEFT: u16 = 0x110;
+    pub const BTN_RIGHT: u16 = 0x111;
+    pub const BTN_MIDDLE: u16 = 0x112;
+    pub const BTN_TOUCH: u16 = 0x14a;
+
+    /// `EVIOCGNAME(len)`: device name.
+    pub const fn eviocgname(len: u32) -> u32 {
+        (2 << 30) | (len << 16) | (0x45 << 8) | 0x06
+    }
+    /// `EVIOCGABS(axis)`: [`AbsInfo`] of an absolute axis.
+    pub const fn eviocgabs(axis: u32) -> u32 {
+        (2 << 30) | (24 << 16) | (0x45 << 8) | (0x40 + axis)
+    }
+
+    /// Linux key codes (`linux/input-event-codes.h`).
+    pub mod key {
+        pub const ESC: u16 = 1;
+        pub const N1: u16 = 2;
+        pub const N0: u16 = 11;
+        pub const MINUS: u16 = 12;
+        pub const EQUAL: u16 = 13;
+        pub const BACKSPACE: u16 = 14;
+        pub const TAB: u16 = 15;
+        pub const Q: u16 = 16;
+        pub const LEFTBRACE: u16 = 26;
+        pub const RIGHTBRACE: u16 = 27;
+        pub const ENTER: u16 = 28;
+        pub const LEFTCTRL: u16 = 29;
+        pub const A: u16 = 30;
+        pub const SEMICOLON: u16 = 39;
+        pub const APOSTROPHE: u16 = 40;
+        pub const GRAVE: u16 = 41;
+        pub const LEFTSHIFT: u16 = 42;
+        pub const BACKSLASH: u16 = 43;
+        pub const Z: u16 = 44;
+        pub const COMMA: u16 = 51;
+        pub const DOT: u16 = 52;
+        pub const SLASH: u16 = 53;
+        pub const RIGHTSHIFT: u16 = 54;
+        pub const LEFTALT: u16 = 56;
+        pub const SPACE: u16 = 57;
+        pub const CAPSLOCK: u16 = 58;
+        pub const F1: u16 = 59;
+        pub const F4: u16 = 62;
+        pub const F10: u16 = 68;
+        pub const RIGHTCTRL: u16 = 97;
+        pub const RIGHTALT: u16 = 100;
+        pub const HOME: u16 = 102;
+        pub const UP: u16 = 103;
+        pub const PAGEUP: u16 = 104;
+        pub const LEFT: u16 = 105;
+        pub const RIGHT: u16 = 106;
+        pub const END: u16 = 107;
+        pub const DOWN: u16 = 108;
+        pub const PAGEDOWN: u16 = 109;
+        pub const INSERT: u16 = 110;
+        pub const DELETE: u16 = 111;
+        pub const LEFTMETA: u16 = 125;
+    }
+}
+
+/// `memfd_create` flags.
+pub mod memfd {
+    pub const MFD_CLOEXEC: u32 = 1;
 }
