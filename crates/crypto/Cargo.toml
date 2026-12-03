@@ -1,0 +1,8 @@
+[package]
+name = "crypto"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Rux32 cryptography (no_std): SHA-2, HMAC, HKDF, ChaCha20-Poly1305, AES-GCM, X25519, Ed25519, RSA and ECDSA P-256 verification"
+
+[dependencies]

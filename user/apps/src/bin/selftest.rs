@@ -657,6 +657,59 @@ fn stress_files() -> Result<(), String> {
     err(fs::remove_dir(&d), "rmdir")
 }
 
+fn unhex(s: &str) -> Vec<u8> {
+    (0..s.len() / 2)
+        .map(|i| u8::from_str_radix(&s[2 * i..2 * i + 2], 16).unwrap_or(0))
+        .collect()
+}
+
+/// Known answers for the crypto crate, computed on RV32 (RFC vectors).
+fn cryptography() -> Result<(), String> {
+    use crypto::*;
+    check(
+        sha2::sha512(b"abc")[..8] == unhex("ddaf35a193617aba")[..],
+        "sha512",
+    )?;
+    let k: [u8; 32] = unhex("a546e36bf0527c9d3b16154b82465edd62144c0ac1fc5a18506a2244ba449ac4")
+        .try_into()
+        .unwrap();
+    let u: [u8; 32] = unhex("e6db6867583030db3594c1a424b15f7c726624ec26b3353b10a903a6d0ab1c4c")
+        .try_into()
+        .unwrap();
+    check(
+        x25519::x25519(&k, &u).to_vec()
+            == unhex("c3da55379de9c6908e94ea4df28d084f32eccf03491c71f754b4075577a28552"),
+        "x25519",
+    )?;
+    let seed: [u8; 32] = unhex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60")
+        .try_into()
+        .unwrap();
+    let pk = ed25519::public_key(&seed);
+    let sig = ed25519::sign(&seed, b"");
+    check(
+        sig[..8] == unhex("e5564300c360ac72")[..] && ed25519::verify(&pk, b"", &sig),
+        "ed25519",
+    )?;
+    check(!ed25519::verify(&pk, b"x", &sig), "ed25519 rejects")?;
+    let key = [7u8; 32];
+    let a = aead::ChaCha20Poly1305::new(&key);
+    let sealed = a.seal(&[1; 12], b"aad", b"secret message");
+    check(
+        a.open(&[1; 12], b"aad", &sealed).as_deref() == Some(&b"secret message"[..]),
+        "chacha20-poly1305",
+    )?;
+    let g = gcm::AesGcm::new(&key);
+    let sealed = g.seal(&[1; 12], b"aad", b"secret message");
+    check(
+        g.open(&[1; 12], b"aad", &sealed).as_deref() == Some(&b"secret message"[..]),
+        "aes-gcm",
+    )?;
+    let (mut r1, mut r2) = ([0u8; 32], [0u8; 32]);
+    ulib::rand::fill(&mut r1);
+    ulib::rand::fill(&mut r2);
+    check(r1 != r2 && r1 != [0; 32], "getrandom")
+}
+
 const TESTS: &[Test] = &[
     ("files", files),
     ("directories", directories),
@@ -673,6 +726,7 @@ const TESTS: &[Test] = &[
     ("memory_mapping", memory_mapping),
     ("permissions", permissions),
     ("time_and_sleep", time_and_sleep),
+    ("cryptography", cryptography),
     ("stress_processes", stress_processes),
     ("stress_files", stress_files),
 ];

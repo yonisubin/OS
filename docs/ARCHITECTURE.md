@@ -389,6 +389,20 @@ Tests:
   - host tests: message round trips, a server session against `MemFs`, and `HostDir` confinement;
   - scenario `18-share.txt`, on QEMU and rux-emu: listing, reading, writing and appending, `mkdir`/`mv`/`rm`/`rmdir`, a 169 kB round trip and `df`. The new directive `?hostfile PATH TEXT` checks the result on the host side.
 
+## T1: cryptography (`crates/crypto`)
+
+- **The crate:** `no_std` + `alloc`, no third-party code, one module per primitive:
+  - hashes and key derivation: `sha2` (SHA-224/256/384/512 behind a `Hash` trait), `hmac` and `hkdf` (generic over `Hash`), `ct::eq` (constant-time comparison);
+  - ciphers: `chacha20`, `poly1305`, `aead` (ChaCha20-Poly1305 per RFC 8439, and an `Aead` enum over it and AES-GCM), `aes` and `gcm` (AES-128/256-GCM);
+  - Curve25519: `x25519` (RFC 7748) and `ed25519` (RFC 8032 sign and verify, rejecting S >= l), over a TweetNaCl-style field of 16 limbs in `i64` (`field25519`), which suits RV32's 32×32→64 multiplies;
+  - verification only: `bignum` (Montgomery arithmetic on `u32` limbs), `rsa` (PKCS#1 v1.5 and PSS with SHA-256/384/512) and `p256` (ECDSA, Jacobian coordinates, Shamir's double-scalar multiply).
+  - AES uses lookup tables and the big-number code is not constant-time; both are noted in the source. ChaCha20-Poly1305 is the preferred cipher.
+- **Randomness:** `crypto::rand::Rng` is the generator trait; `ulib::rand::OsRng` implements it over `getrandom`. The kernel generator (`fs/dev.rs`) is now ChaCha20 with fast key erasure: each request re-keys from the first output block, timer readings are hashed into the key on every call, the initial key hashes a burst of timer readings, and writes to `/dev/random` are mixed in.
+- **Users:** `textkit::hash` re-exports SHA-256 and HMAC-SHA256 from the crate, so `crypt` and the checksum tools share one implementation. `hashsum` adds `sha224sum`, `sha384sum` and `sha512sum`; `cryptotest [-v]` times the primitives on the running machine.
+- **Tests:**
+  - host: FIPS 180-4 (including a million `a`s), RFC 7748 (including 1,000 iterations), RFC 8032 and RFC 8439 vectors, plus known answers for every primitive generated with Python's `hashlib` and `cryptography` (`vectors.rs`), with RSA-2048 PKCS#1/PSS and P-256 ECDSA fixtures. Every AEAD and signature case is also checked with a flipped bit.
+  - guest: the `cryptography` selftest case recomputes RFC answers on RV32 and checks `getrandom`.
+
 ## Source map
 
 | Path | Purpose |
@@ -421,6 +435,7 @@ Tests:
 | `kernel/src/net/` | Sockets: socket files, Unix sockets, internet sockets and network devices |
 | `kernel/src/drivers/virtio/net.rs` | virtio-net driver |
 | `crates/textkit` | Regex, hashes, DEFLATE/gzip, float maths (shared by programs) |
+| `crates/crypto` | Hashes, HMAC/HKDF, AEADs, X25519, Ed25519, RSA and P-256 verification |
 | `tests/utils/` | Golden tests for user programs (`cargo xtask utils-test`) |
 | `xtask/` | `cargo xtask build/run/test` |
 | `kernel/src/drivers/virtio/{gpu,input}.rs`, `kernel/src/fs/{gfxdev,memfd,pty}.rs`, `kernel/src/mm/shared.rs` | Graphics devices, memfds, pseudo-terminals, shared mappings (see GUI.md) |

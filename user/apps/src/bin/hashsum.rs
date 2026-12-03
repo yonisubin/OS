@@ -1,8 +1,9 @@
-//! md5sum / sha1sum / sha256sum: print or check (-c) message digests.
+//! md5sum / sha1sum / sha224sum / sha256sum / sha384sum / sha512sum: print or check (-c) message digests.
 #![no_std]
 #![no_main]
 
 use apps::Out;
+use crypto::sha2;
 use textkit::hash;
 use ulib::prelude::*;
 
@@ -10,6 +11,9 @@ fn digest(kind: &str, data: &[u8]) -> String {
     match kind {
         "md5sum" => hash::hex(&hash::md5(data)),
         "sha1sum" => hash::hex(&hash::sha1(data)),
+        "sha224sum" => hash::hex(&sha2::sha224(data)),
+        "sha384sum" => hash::hex(&sha2::sha384(data)),
+        "sha512sum" => hash::hex(&sha2::sha512(data)),
         _ => hash::hex(&hash::sha256(data)),
     }
 }

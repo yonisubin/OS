@@ -146,32 +146,65 @@ impl Inode for Full {
 
 struct Random;
 
-static RNG: SpinLock<u64> = SpinLock::new(0);
+/// The kernel's random generator: a ChaCha20 key with fast key erasure
+/// (each request re-keys from the first output block), with timer
+/// readings mixed into the key on every call. The initial key hashes a
+/// burst of timer readings, whose low bits jitter with interrupts and
+/// emulator scheduling. Writes to /dev/random are mixed in as well.
+struct Rng {
+    key: [u8; 32],
+    seeded: bool,
+}
 
-/// xorshift64*, reseeded with timer jitter on every call (not
-/// cryptographically secure).
-pub fn random_u64() -> u64 {
-    let mut s = RNG.lock();
-    let t = crate::arch::riscv32::csr::time();
-    if *s == 0 {
-        *s = t | 1;
+static RNG: SpinLock<Rng> = SpinLock::new(Rng {
+    key: [0; 32],
+    seeded: false,
+});
+
+fn mix(rng: &mut Rng, data: &[u8]) {
+    let mut h = crypto::sha2::Sha256::new();
+    h.update(&rng.key);
+    h.update(&crate::arch::riscv32::csr::time().to_le_bytes());
+    h.update(data);
+    rng.key = h.finish();
+}
+
+fn seed(rng: &mut Rng) {
+    let mut h = crypto::sha2::Sha256::new();
+    let mut last = 0u64;
+    for i in 0..256u32 {
+        let t = crate::arch::riscv32::csr::time();
+        h.update(&t.wrapping_sub(last).to_le_bytes());
+        h.update(&i.to_le_bytes());
+        last = t;
+        core::hint::spin_loop();
     }
-    let mut x = *s ^ t.rotate_left(29);
-    if x == 0 {
-        x = 0x9e37_79b9_7f4a_7c15;
-    }
-    x ^= x >> 12;
-    x ^= x << 25;
-    x ^= x >> 27;
-    *s = x;
-    x.wrapping_mul(0x2545_f491_4f6c_dd1d)
+    rng.key = h.finish();
+    rng.seeded = true;
 }
 
 pub fn fill_random(buf: &mut [u8]) {
-    for chunk in buf.chunks_mut(8) {
-        let r = random_u64().to_le_bytes();
-        chunk.copy_from_slice(&r[..chunk.len()]);
+    let mut rng = RNG.lock();
+    if !rng.seeded {
+        seed(&mut rng);
     }
+    mix(&mut rng, &[]);
+    let nonce = [0u8; 12];
+    let first = crypto::chacha20::block(&rng.key, 0, &nonce);
+    let key = rng.key;
+    rng.key.copy_from_slice(&first[..32]);
+    drop(rng);
+    buf.fill(0);
+    crypto::chacha20::xor(&key, 1, &nonce, buf);
+}
+
+/// Mixes caller-supplied bytes into the generator (writes to /dev/random).
+pub fn add_entropy(data: &[u8]) {
+    let mut rng = RNG.lock();
+    if !rng.seeded {
+        seed(&mut rng);
+    }
+    mix(&mut rng, data);
 }
 
 impl Inode for Random {
@@ -183,6 +216,7 @@ impl Inode for Random {
         Ok(buf.len())
     }
     fn write_at(&self, _: u64, buf: &[u8], _: u32) -> KResult<usize> {
+        add_entropy(buf);
         Ok(buf.len())
     }
     inode_any!();

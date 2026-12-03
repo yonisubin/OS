@@ -300,7 +300,8 @@ Phase 3 (services, then security, developer platform, kernel maturity):
 | S1 init system with supervised services (`service`, `/etc/services.d`, `SO_PEERCRED`) | Done |
 | S2 syslogd, logger, logrotate, cron/crontab, at/atq/atrm | Done |
 | S3 host folder sharing (virtio-9p): `run --share DIR`, `/mnt/host` | Done |
-| T1–T3 cryptography, TLS 1.3, SSH | Planned |
+| T1 cryptography (`crates/crypto`), ChaCha20 kernel random generator | Done |
+| T2–T3 TLS 1.3, SSH | Planned |
 | D1–D5 threads, shared mmap, C toolchain, rxc self-host, pkg | Planned |
 | K1–K3 SMP, demand paging and swap, ptrace/debugger | Planned |
 

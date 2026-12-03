@@ -11,4 +11,5 @@ ulib = { path = "../ulib" }
 abi = { path = "../../crates/abi" }
 rxc = { path = "../../crates/rxc" }
 textkit = { path = "../../crates/textkit" }
+crypto = { path = "../../crates/crypto" }
 netproto = { package = "net", path = "../../crates/net" }

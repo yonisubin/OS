@@ -11,6 +11,7 @@ name = "apps"
 version = "0.1.0"
 dependencies = [
  "abi",
+ "crypto",
  "net",
  "rxc",
  "textkit",
@@ -19,6 +20,10 @@ dependencies = [
 
 [[package]]
 name = "buddy"
+version = "0.1.0"
+
+[[package]]
+name = "crypto"
 version = "0.1.0"
 
 [[package]]
@@ -55,6 +60,7 @@ version = "0.1.0"
 dependencies = [
  "abi",
  "buddy",
+ "crypto",
  "elf",
  "ext2",
  "fdt",
@@ -115,6 +121,9 @@ dependencies = [
 [[package]]
 name = "textkit"
 version = "0.1.0"
+dependencies = [
+ "crypto",
+]
 
 [[package]]
 name = "ui"
@@ -128,6 +137,7 @@ name = "ulib"
 version = "0.1.0"
 dependencies = [
  "abi",
+ "crypto",
  "net",
 ]
 
