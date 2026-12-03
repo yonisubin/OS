@@ -14,6 +14,7 @@ pub mod gpu;
 pub mod input;
 pub mod keymap;
 pub mod netgw;
+pub mod p9srv;
 pub mod script;
 pub mod user;
 pub mod virtio;
@@ -51,6 +52,9 @@ pub struct Config {
     pub display: Option<(u32, u32)>,
     /// Attach a network card, connected to the gateway (`netgw`).
     pub net: bool,
+    /// Attach a virtio-9p device (mount tag `host`); its files come from
+    /// [`Machine::set_share`] (empty until then).
+    pub share: bool,
 }
 
 /// The guest's MAC address (the same as QEMU's default).
@@ -120,7 +124,14 @@ impl Machine {
             cfg.disk.is_some(),
             cfg.net,
             cfg.display.is_some(),
+            cfg.share,
         );
+        if cfg.share {
+            bus.share = Some(Mmio::new(p9srv::P9Device::new(
+                "host",
+                Box::new(p9srv::MemFs::new()),
+            )));
+        }
         if cfg.net {
             bus.net = Some(virtio_net::VirtioNet::new(GUEST_MAC));
         }
@@ -147,6 +158,13 @@ impl Machine {
     pub fn set_net_backend(&mut self, backend: Box<dyn netgw::Backend>) {
         if self.gateway.is_some() {
             self.gateway = Some(netgw::Gateway::new(backend));
+        }
+    }
+
+    /// Serves the shared folder (tag `host`) from `fs`.
+    pub fn set_share(&mut self, fs: Box<dyn p9srv::HostFs>) {
+        if let Some(d) = &mut self.bus.share {
+            d.dev.server = p9srv::Server::new(fs);
         }
     }
 

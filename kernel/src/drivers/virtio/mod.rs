@@ -4,6 +4,7 @@ pub mod blk;
 pub mod gpu;
 pub mod input;
 pub mod net;
+pub mod p9;
 
 use crate::mm::{frame, phys_to_virt, virt_to_phys, PAGE_SIZE};
 use core::ptr::{read_volatile, write_volatile};

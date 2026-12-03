@@ -8,6 +8,7 @@ pub mod ext2fs;
 pub mod file;
 pub mod gfxdev;
 pub mod memfd;
+pub mod p9fs;
 pub mod pipe;
 pub mod poll;
 pub mod procfs;
@@ -254,6 +255,7 @@ pub fn mount_fs(source: &str, target: &str, fstype: &str, _flags: u32) -> KResul
     let root: Arc<dyn Inode> = match fstype {
         "tmpfs" => TmpFs::new_root(),
         "proc" => procfs::new_root(),
+        "9p" => p9fs::mount(source)?,
         "ext2" => {
             let dev = vfs::lookup(source)?;
             let st = dev.stat();

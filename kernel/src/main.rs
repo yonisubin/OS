@@ -197,6 +197,12 @@ pub extern "C" fn kmain(hart_id: usize, dtb: usize) -> ! {
                 alloc::sync::Arc::new(fs::gfxdev::FbDevice(gpu)),
             );
         // SAFETY: as above.
+        } else if let Some(share) = unsafe { drivers::virtio::p9::Virtio9p::probe(va) } {
+            kinfo!("share  : 9p tag '{}' at {base:#x}", share.tag);
+            if let Some(irq) = irq {
+                drivers::plic::enable(irq, drivers::virtio::p9::interrupt);
+            }
+        // SAFETY: as above.
         } else if let Some(dev) = unsafe { drivers::virtio::input::InputDevice::probe(va) } {
             let n = drivers::virtio::input::devices().len() as u32 - 1;
             kinfo!("input  : event{n}: {} at {base:#x}", dev.name);

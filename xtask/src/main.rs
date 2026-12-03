@@ -30,6 +30,7 @@ Commands:
   build       Build user programs, the initrd and the kernel  [--release]
   run         Build and boot from target/rux32/disk.img (created when missing
               or out of date)  [--release] [--gdb] [--fresh] [--ram] [--emu] [--gui]
+              [--share DIR] (the folder appears in Rux32 at /mnt/host)
   image       (Re)create target/rux32/disk.img
   test        Host tests, in-kernel tests, boot self-tests and
               shell scenarios                          [--release] [--emu]
@@ -58,6 +59,8 @@ pub struct Opts {
     pub fresh: bool,
     pub ram: bool,
     pub gui: bool,
+    /// A host folder to share with the guest (`run --share DIR`).
+    pub share: Option<PathBuf>,
 }
 
 /// Size of the generated disk image.
@@ -73,9 +76,10 @@ fn main() {
         fresh: false,
         ram: false,
         gui: false,
+        share: None,
     };
     let mut free = Vec::new();
-    for a in args {
+    while let Some(a) = args.next() {
         match a.as_str() {
             "--release" => opts.release = true,
             "--gdb" => opts.gdb = true,
@@ -83,6 +87,12 @@ fn main() {
             "--ram" => opts.ram = true,
             "--emu" => opts.emu = true,
             "--gui" => opts.gui = true,
+            "--share" => {
+                opts.share = Some(PathBuf::from(
+                    args.next()
+                        .unwrap_or_else(|| fail("--share needs a directory")),
+                ))
+            }
             other if other.starts_with("--") => {
                 fail(&format!("unknown option `{other}`\n\n{USAGE}"))
             }
@@ -472,6 +482,8 @@ pub struct Machine<'a> {
     pub append: &'a str,
     /// Extra QEMU `-netdev user` options (`hostfwd=...`, `tftp=...`).
     pub net_opts: &'a [String],
+    /// A host folder shared with the guest (9P mount tag `host`).
+    pub share: Option<&'a Path>,
 }
 
 static USE_EMU: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -516,6 +528,9 @@ pub fn qemu(m: &Machine) -> Command {
                 c.args(["--hostfwd", f]);
             }
         }
+        if let Some(dir) = m.share {
+            c.arg("--share").arg(dir);
+        }
         if GUI.load(std::sync::atomic::Ordering::Relaxed) {
             c.args(["--display", GUI_SIZE]);
         }
@@ -531,6 +546,14 @@ fn qemu_command(m: &Machine) -> Command {
         .args(["-bios", &bios()])
         // Modern (version 2) virtio-mmio, which the kernel requires.
         .args(["-global", "virtio-mmio.force-legacy=false"]);
+    if let Some(dir) = m.share {
+        c.arg("-fsdev")
+            .arg(format!(
+                "local,id=fs0,path={},security_model=none",
+                dir.display()
+            ))
+            .args(["-device", "virtio-9p-device,fsdev=fs0,mount_tag=host"]);
+    }
     if GUI.load(std::sync::atomic::Ordering::Relaxed) {
         c.args(["-serial", "mon:stdio"])
             .args(["-device", "virtio-gpu-device"])
@@ -591,6 +614,7 @@ fn run(opts: &Opts) {
         disk: (!opts.ram).then_some(img.as_path()),
         append: "init.autologin=root",
         net_opts: &[],
+        share: opts.share.as_deref(),
     });
     if opts.gdb {
         c.args(["-s", "-S"]);
@@ -690,6 +714,7 @@ fn boot_and_capture(kernel: &Path, append: &str) -> String {
         disk: None,
         append,
         net_opts: &[],
+        share: None,
     })
     .stdin(Stdio::null())
     .stdout(Stdio::piped())

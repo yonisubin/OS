@@ -1,0 +1,25 @@
+# A host folder shared over virtio-9p, mounted by /etc/rc at /mnt/host.
+> mount | grep /mnt/host
+< host /mnt/host 9p
+> ls /mnt/host; cat /mnt/host/from-host.txt
+< docs
+< from-host.txt
+< written on the host
+> echo 'made in rux32' > /mnt/host/from-guest.txt; cat /mnt/host/from-guest.txt
+< made in rux32
+?hostfile from-guest.txt made in rux32
+> echo more >> /mnt/host/from-guest.txt; wc -l < /mnt/host/from-guest.txt
+< 2
+> mkdir /mnt/host/newdir && mv /mnt/host/docs/notes.md /mnt/host/newdir/ && ls /mnt/host/newdir
+< notes.md
+?hostfile newdir/notes.md # notes
+> seq 1 30000 > /tmp/big; cp /tmp/big /mnt/host/big.txt; cmp /tmp/big /mnt/host/big.txt && wc -c < /mnt/host/big.txt
+< 168894
+> rm /mnt/host/big.txt; rmdir /mnt/host/docs; ls /mnt/host
+!< big.txt
+> rmdir /mnt/host/newdir
+< Directory not empty
+> df /mnt/host | tail -1
+< /mnt/host
+> cd /mnt/host/newdir && pwd && cd
+< /mnt/host/newdir

@@ -10,6 +10,8 @@
 //!   `~ secs`       pause (e.g. to let a job start before sending ^C)
 //!   `= prompt`     wait for the shell prompt
 //!   `@qemu ...`    a line that only applies on QEMU (needs its network)
+//!   `?hostfile PATH TEXT`  the file PATH in the shared folder (on the
+//!                  host) must contain TEXT
 //!   `?get PATH TEXT`  the host fetches PATH from the guest's port 8080
 //!                  (forwarded) and expects TEXT in the reply
 //!
@@ -155,12 +157,19 @@ pub fn run_all_with(kernel: &Path, disk: Option<&Path>, dir: &Path) {
     }
 
     let testnet = crate::hostnet::TestNet::start();
+    // The shared folder (9P tag `host`, mounted at /mnt/host by /etc/rc).
+    let share_dir = crate::out_dir().join("share");
+    let _ = std::fs::remove_dir_all(&share_dir);
+    std::fs::create_dir_all(share_dir.join("docs")).unwrap();
+    std::fs::write(share_dir.join("from-host.txt"), "written on the host\n").unwrap();
+    std::fs::write(share_dir.join("docs/notes.md"), "# notes\n").unwrap();
     let net_opts = testnet.qemu_opts();
     let mut child = qemu(&Machine {
         kernel,
         disk,
         append: "init.autologin=root",
         net_opts: &net_opts,
+        share: Some(&share_dir),
     })
     .stdin(Stdio::piped())
     .stdout(Stdio::piped())
@@ -237,6 +246,20 @@ pub fn run_all_with(kernel: &Path, disk: Option<&Path>, dir: &Path) {
                 for f in forbidden.drain(..) {
                     if con.since_mark().contains(&f) {
                         con.dump_and_fail(&format!("{ctx}: unexpected output {f:?}"));
+                    }
+                }
+            } else if let Some(rest) = line.strip_prefix("?hostfile ") {
+                // A file in the shared folder must contain TEXT.
+                let (path, want) = rest.split_once(' ').unwrap_or((rest, ""));
+                let start = Instant::now();
+                loop {
+                    let got = std::fs::read_to_string(share_dir.join(path));
+                    match got {
+                        Ok(t) if t.contains(want) => break,
+                        r if start.elapsed() > step_timeout() => con.dump_and_fail(&format!(
+                            "{ctx}: host file {path}: {r:?} does not contain {want:?}"
+                        )),
+                        _ => thread::sleep(Duration::from_millis(200)),
                     }
                 }
             } else if let Some(rest) = line.strip_prefix("?get ") {

@@ -14,6 +14,7 @@
 //! `rux_emu_core::script`) and `--screenshot` saves the screen as a PPM
 //! image when the machine stops.
 
+mod hostfs;
 mod hostnet;
 
 use rux_emu_core::script::{self, Step};
@@ -95,6 +96,7 @@ fn main() {
     let mut script_path = None;
     let mut screenshot_path: Option<String> = None;
     let mut net = true;
+    let mut share: Option<String> = None;
     let mut forwards = Vec::new();
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -109,6 +111,7 @@ fn main() {
             "--input-script" => script_path = Some(args.next().unwrap_or_else(|| usage())),
             "--screenshot" => screenshot_path = Some(args.next().unwrap_or_else(|| usage())),
             "--no-net" => net = false,
+            "--share" => share = Some(args.next().unwrap_or_else(|| usage())),
             "--hostfwd" => {
                 let spec = args.next().unwrap_or_else(|| usage());
                 match hostnet::parse_hostfwd(&spec) {
@@ -213,6 +216,7 @@ fn main() {
             ram_mb: mem,
             display,
             net,
+            share: share.is_some(),
         };
         let mut m = Machine::new(&cfg).unwrap_or_else(|e| {
             drop(RawTerminal(false));
@@ -221,6 +225,16 @@ fn main() {
         });
         if let Some(b) = backend.take() {
             m.set_net_backend(b);
+        }
+        if let Some(dir) = &share {
+            match hostfs::HostDir::new(dir) {
+                Ok(h) => m.set_share(Box::new(h)),
+                Err(e) => {
+                    drop(RawTerminal(false));
+                    eprintln!("rux-emu: {e}");
+                    std::process::exit(1);
+                }
+            }
         }
         let save = |m: &mut Machine| {
             if let Some(p) = &disk_path {

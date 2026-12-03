@@ -16,6 +16,7 @@ abi = { path = "../crates/abi" }
 elf = { path = "../crates/elf" }
 ext2 = { path = "../crates/ext2" }
 net = { path = "../crates/net" }
+p9 = { path = "../crates/p9" }
 
 [features]
 ktest = []

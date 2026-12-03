@@ -369,6 +369,26 @@ Tests:
 - **Fix:** `head -c N` read all of standard input before cutting, so `yes | head -c N` never ended. Byte counts now stream from standard input too.
 - **Tests:** scenario `17-logs-cron.txt` covers `logger` severities, kernel lines, crontab checking and per-user crontabs, an `at` job, cron with fast minutes, `logrotate -z` and `yes | head -c`.
 
+## S3: host folder sharing (virtio-9p)
+
+- **Protocol:** `crates/p9` encodes and decodes the 9P2000.L messages Rux32 uses (version, attach, walk, lopen/lcreate, read/write, clunk, getattr/setattr, readdir, mkdir, unlinkat, renameat, symlink/readlink, statfs, fsync, lerror). The kernel client and the emulator's server share it, and host tests check every message both ways.
+- **Kernel:**
+  - `drivers/virtio/p9.rs`: the virtio-9p transport. It reads the mount tag from configuration space and sends each request as a two-descriptor chain, using two 64 KiB buffers from the frame allocator (msize 64 KiB). Requests are serialized.
+  - `fs/p9fs.rs`: every inode holds a fid.
+    - `lookup` is a walk; `stat` is a getattr (nothing is cached); create, remove and rename map to the matching 9P requests.
+    - Reads and writes use a second, opened fid per inode, opened read-write or else read-only on first use, in chunks of up to msize.
+    - `mount -t 9p TAG DIR` mounts a share, and `/etc/rc` mounts the tag `host` at `/mnt/host` when one exists.
+- **QEMU:** `cargo xtask run --share DIR` adds `-fsdev local,…,security_model=none -device virtio-9p-device,mount_tag=host`.
+- **rux-emu:**
+  - `emu/core/src/p9srv.rs` is a 9P server with a fid table, over a path-based `HostFs` trait. `P9Device` sits at virtio slot 5 and is added to the device tree when sharing. `MemFs` is an in-memory `HostFs`, used by the tests.
+  - On the desktop, `rux-emu --share DIR` (and `rux32 run --share DIR`) serves a host folder with `std::fs` (`emu/cli/src/hostfs.rs`).
+  - Paths arrive as single components, never `..`. Intermediate symbolic links are refused, so the guest cannot leave DIR.
+  - Shared files show the guest's `user` account as owner; the host enforces its own user's rights.
+  - The browser version has no share yet.
+- **Tests:**
+  - host tests: message round trips, a server session against `MemFs`, and `HostDir` confinement;
+  - scenario `18-share.txt`, on QEMU and rux-emu: listing, reading, writing and appending, `mkdir`/`mv`/`rm`/`rmdir`, a 169 kB round trip and `df`. The new directive `?hostfile PATH TEXT` checks the result on the host side.
+
 ## Source map
 
 | Path | Purpose |
@@ -394,6 +414,9 @@ Tests:
 | `emu/cli/src/hostnet.rs`, `emu/wasm/src/webnet.rs` | Gateway backends: host sockets, browser `fetch` |
 | `crates/rxc`, `tools/rxc` | The rxc compiler and its host front end |
 | `tests/rxc/` | rxc golden programs (valid Rust) |
+| `crates/p9` | 9P2000.L messages (shared folders) |
+| `kernel/src/fs/p9fs.rs`, `kernel/src/drivers/virtio/p9.rs` | 9P client file system and virtio-9p driver |
+| `emu/core/src/p9srv.rs`, `emu/cli/src/hostfs.rs` | Emulated virtio-9p device, its server and the host-folder backend |
 | `crates/net` | TCP/IP stack (Ethernet, ARP, IPv4, ICMP, UDP, TCP) |
 | `kernel/src/net/` | Sockets: socket files, Unix sockets, internet sockets and network devices |
 | `kernel/src/drivers/virtio/net.rs` | virtio-net driver |

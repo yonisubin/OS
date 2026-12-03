@@ -7,3 +7,4 @@ description = "Run Rux32 without QEMU: command-line front end of the rux-emu emu
 
 [dependencies]
 rux-emu-core = { path = "../core" }
+p9 = { path = "../../crates/p9" }

@@ -91,7 +91,7 @@ fn illegal_instruction_traps_to_stvec() {
 
 #[test]
 fn device_tree_parses() {
-    let dtb = crate::fdt::machine_dtb(128 << 20, "quiet", true, true, false);
+    let dtb = crate::fdt::machine_dtb(128 << 20, "quiet", true, true, false, false);
     // Spot-check the header and that strings are present.
     assert_eq!(&dtb[..4], &[0xd0, 0x0d, 0xfe, 0xed]);
     let s = String::from_utf8_lossy(&dtb);
@@ -108,7 +108,7 @@ fn device_tree_parses() {
 
 #[test]
 fn device_tree_lists_display_devices() {
-    let dtb = crate::fdt::machine_dtb(128 << 20, "", true, false, true);
+    let dtb = crate::fdt::machine_dtb(128 << 20, "", true, false, true, false);
     let fdt = fdt::Fdt::new(&dtb).unwrap();
     let devs: Vec<(u64, u32)> = fdt
         .all_compatible("virtio,mmio")

@@ -123,6 +123,7 @@ pub fn machine_dtb(
     has_disk: bool,
     has_net: bool,
     has_display: bool,
+    has_share: bool,
 ) -> Vec<u8> {
     use crate::bus::*;
     let mut b = FdtBuilder::new();
@@ -188,6 +189,9 @@ pub fn machine_dtb(
     }
     if has_display {
         slots.extend([GPU_SLOT, KEYBOARD_SLOT, TABLET_SLOT]);
+    }
+    if has_share {
+        slots.push(SHARE_SLOT);
     }
     for slot in slots {
         let base = VIRTIO_BASE + slot * 0x1000;

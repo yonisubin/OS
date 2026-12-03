@@ -48,6 +48,7 @@ curl -fsSL https://raw.githubusercontent.com/yonisubin/OS/HEAD/install/install.s
 rux32          # boot (your disk is kept in ~/.rux32); the guest has internet
 rux32 test     # run the self-tests
 rux32 run --hostfwd tcp:8080-:80   # also forward host port 8080 to the guest
+rux32 run --share ~/stuff          # share a folder (at /mnt/host inside)
 ```
 
 ```powershell
@@ -88,6 +89,7 @@ cargo xtask run          # build everything and boot (quit QEMU with Ctrl-A, X)
 cargo xtask run --gui    # with a display: QEMU opens a window with the desktop
 cargo xtask run --fresh  # start from a new disk image
 cargo xtask run --ram    # no disk: root file system in RAM
+cargo xtask run --share ~/stuff   # the folder appears in Rux32 at /mnt/host
 cargo xtask test         # all tests (host, in-kernel, boot self-tests, shell scenarios, desktop)
 cargo xtask gui-test     # only the graphical desktop test (rux-emu with a display)
 cargo xtask image        # (re)create target/rux32/disk.img

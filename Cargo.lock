@@ -59,6 +59,7 @@ dependencies = [
  "ext2",
  "fdt",
  "net",
+ "p9",
 ]
 
 [[package]]
@@ -73,9 +74,14 @@ name = "net"
 version = "0.1.0"
 
 [[package]]
+name = "p9"
+version = "0.1.0"
+
+[[package]]
 name = "rux-emu"
 version = "0.1.0"
 dependencies = [
+ "p9",
  "rux-emu-core",
 ]
 
@@ -85,6 +91,7 @@ version = "0.1.0"
 dependencies = [
  "fdt",
  "net",
+ "p9",
 ]
 
 [[package]]

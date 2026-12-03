@@ -115,6 +115,7 @@ pub unsafe extern "C" fn machine_new(
             ram_mb,
             display: (s.display.0 > 0).then_some(s.display),
             net: true,
+            share: false,
         };
         match Machine::new(&cfg) {
             Ok(mut m) => {
@@ -153,6 +154,7 @@ pub unsafe extern "C" fn machine_reboot(args: *const u8, args_len: usize) -> u32
             ram_mb: s.ram_mb,
             display: (s.display.0 > 0).then_some(s.display),
             net: true,
+            share: false,
         };
         match Machine::new(&cfg) {
             Ok(mut m) => {

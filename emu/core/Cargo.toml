@@ -10,6 +10,7 @@ name = "rux_emu_core"
 
 [dependencies]
 net = { path = "../../crates/net" }
+p9 = { path = "../../crates/p9" }
 
 [dev-dependencies]
 fdt = { path = "../../crates/fdt" }

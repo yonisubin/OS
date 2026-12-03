@@ -21,3 +21,8 @@ if [ -f /etc/network.conf ]; then
         fi
     done < /etc/network.conf
 fi
+
+# A folder shared by the host (QEMU -virtfs / rux-emu --share, 9P mount
+# tag "host") appears at /mnt/host.
+mkdir -p /mnt/host
+mount -t 9p host /mnt/host 2>/dev/null || rmdir /mnt/host 2>/dev/null

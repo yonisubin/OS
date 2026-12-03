@@ -21,6 +21,8 @@ pub const NET_IRQ: u32 = VIRTIO_IRQ + NET_SLOT;
 pub const GPU_SLOT: u32 = 2;
 pub const KEYBOARD_SLOT: u32 = 3;
 pub const TABLET_SLOT: u32 = 4;
+/// The shared host folder (virtio-9p, see `p9srv.rs`).
+pub const SHARE_SLOT: u32 = 5;
 pub const PLIC_BASE: u32 = 0x0c00_0000;
 pub const PLIC_SIZE: u32 = 0x60_0000;
 pub const RTC_BASE: u32 = 0x0010_1000;
@@ -220,6 +222,7 @@ pub struct Bus {
     pub gpu: Option<Mmio<Gpu>>,
     pub keyboard: Option<Mmio<Input>>,
     pub tablet: Option<Mmio<Input>>,
+    pub share: Option<Mmio<crate::p9srv::P9Device>>,
     pub net: Option<crate::virtio_net::VirtioNet>,
     /// Wall-clock time in ns since the epoch (for the RTC).
     pub realtime_ns: u64,
@@ -237,6 +240,7 @@ impl Bus {
             gpu: None,
             keyboard: None,
             tablet: None,
+            share: None,
             net: None,
             realtime_ns: 0,
             power: Power::Running,
@@ -305,6 +309,9 @@ impl Bus {
                     TABLET_SLOT if self.tablet.is_some() => {
                         self.tablet.as_mut().unwrap().read(off, size)
                     }
+                    SHARE_SLOT if self.share.is_some() => {
+                        self.share.as_mut().unwrap().read(off, size)
+                    }
                     // Empty slot: magic value, device id 0 ("no device").
                     _ => (off == 0) as u32 * crate::virtio::MAGIC,
                 })
@@ -354,6 +361,11 @@ impl Bus {
                             d.write(off, size, v, ram)
                         }
                     }
+                    SHARE_SLOT => {
+                        if let Some(d) = &mut self.share {
+                            d.write(off, size, v, ram)
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -384,6 +396,8 @@ impl Bus {
         self.plic.set_level(VIRTIO_IRQ + KEYBOARD_SLOT, k);
         let t = self.tablet.as_ref().is_some_and(|d| d.irq());
         self.plic.set_level(VIRTIO_IRQ + TABLET_SLOT, t);
+        let sh = self.share.as_ref().is_some_and(|d| d.irq());
+        self.plic.set_level(VIRTIO_IRQ + SHARE_SLOT, sh);
         let n = self.net.as_ref().is_some_and(|n| n.int_status != 0);
         self.plic.set_level(NET_IRQ, n);
         self.plic.seip()
