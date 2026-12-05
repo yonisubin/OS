@@ -16,12 +16,17 @@ pub mod aes;
 pub mod bignum;
 pub mod chacha20;
 pub mod ct;
+pub mod ecdsa;
 pub mod ed25519;
 mod field25519;
 pub mod gcm;
 pub mod hkdf;
 pub mod hmac;
-pub mod p256;
+
+/// The P-256 verifier under its old name.
+pub mod p256 {
+    pub use crate::ecdsa::verify;
+}
 pub mod poly1305;
 pub mod rand;
 pub mod rsa;

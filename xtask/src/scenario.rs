@@ -10,6 +10,10 @@
 //!   `~ secs`       pause (e.g. to let a job start before sending ^C)
 //!   `= prompt`     wait for the shell prompt
 //!   `@qemu ...`    a line that only applies on QEMU (needs its network)
+//!   `@tls ...`     a line that needs the host's HTTPS test servers
+//!                  (skipped when the host has no `openssl`)
+//!   `@net ...`     a line that reaches the public internet, run only
+//!                  with RUX32_NET_EXTERNAL=1
 //!   `?hostfile PATH TEXT`  the file PATH in the shared folder (on the
 //!                  host) must contain TEXT
 //!   `?get PATH TEXT`  the host fetches PATH from the guest's port 8080
@@ -212,6 +216,16 @@ pub fn run_all_with(kernel: &Path, disk: Option<&Path>, dir: &Path) {
             // `@qemu ` lines need QEMU's devices (e.g. its network).
             let line = match line.strip_prefix("@qemu ") {
                 Some(_) if using_emu() => continue,
+                Some(rest) => rest,
+                None => line,
+            };
+            let line = match line.strip_prefix("@net ") {
+                Some(_) if std::env::var("RUX32_NET_EXTERNAL").as_deref() != Ok("1") => continue,
+                Some(rest) => rest,
+                None => line,
+            };
+            let line = match line.strip_prefix("@tls ") {
+                Some(_) if testnet.tls.is_none() => continue,
                 Some(rest) => rest,
                 None => line,
             };

@@ -12,4 +12,5 @@ abi = { path = "../../crates/abi" }
 rxc = { path = "../../crates/rxc" }
 textkit = { path = "../../crates/textkit" }
 crypto = { path = "../../crates/crypto" }
+tls = { path = "../../crates/tls" }
 netproto = { package = "net", path = "../../crates/net" }

@@ -710,6 +710,30 @@ fn cryptography() -> Result<(), String> {
     check(r1 != r2 && r1 != [0; 32], "getrandom")
 }
 
+/// The bundled roots parse, and two of them verify their own signatures
+/// on RV32: ISRG Root X1 (RSA-4096) and ISRG Root X2 (ECDSA P-384).
+fn tls_roots() -> Result<(), String> {
+    let pem = err(fs::read("/etc/ssl/certs/ca-bundle.pem"), "ca-bundle.pem")?;
+    let store = tls::TrustStore::from_pem(&pem);
+    check(store.len() > 100, &format!("only {} roots", store.len()))?;
+    for (name, key) in [
+        ("ISRG Root X1", "RSA 4096 bits"),
+        ("ISRG Root X2", "ECDSA P-384"),
+    ] {
+        let r = store
+            .roots
+            .iter()
+            .find(|r| r.common_name().as_deref() == Some(name))
+            .ok_or_else(|| format!("{name} missing"))?;
+        check(r.key.describe() == key, name)?;
+        check(
+            tls::x509::verify_signature(&r.key, r.sig_alg, r.tbs(), &r.signature),
+            &format!("{name} self-signature"),
+        )?;
+    }
+    Ok(())
+}
+
 const TESTS: &[Test] = &[
     ("files", files),
     ("directories", directories),
@@ -727,6 +751,7 @@ const TESTS: &[Test] = &[
     ("permissions", permissions),
     ("time_and_sleep", time_and_sleep),
     ("cryptography", cryptography),
+    ("tls_roots", tls_roots),
     ("stress_processes", stress_processes),
     ("stress_files", stress_files),
 ];

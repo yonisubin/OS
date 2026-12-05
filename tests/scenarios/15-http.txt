@@ -43,8 +43,5 @@
 @qemu < 100 /tmp/boot.txt
 > ntpdate -q 127.0.0.1
 < no server suitable
-> wget -q -O - https://example.com/; echo status=$?
-< HTTPS needs TLS
-< status=4
 > pkill httpd; echo done
 < done

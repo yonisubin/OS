@@ -1,0 +1,10 @@
+[package]
+name = "tls"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "TLS 1.3 client, X.509 parsing and certificate verification for Rux32 (no_std)"
+
+[dependencies]
+crypto = { path = "../crypto" }
+

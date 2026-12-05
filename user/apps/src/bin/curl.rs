@@ -1,7 +1,8 @@
 //! curl: transfer a URL over HTTP.
 //!
 //! Usage: curl [-s] [-S] [-i] [-I] [-L] [-f] [-v] [-o FILE] [-O]
-//!             [-X METHOD] [-d DATA] [-H HEADER] [-A AGENT] [-m SECS] URL...
+//!             [-X METHOD] [-d DATA] [-H HEADER] [-A AGENT] [-m SECS]
+//!             [-k] [--cacert FILE] URL...
 //!
 //! Writes the body to standard output, or to FILE (-o) or a file named
 //! after the URL (-O). -i includes the response headers, -I fetches only
@@ -9,7 +10,10 @@
 //! errors, -d sends DATA with POST (@FILE reads it from a file), -H adds a
 //! header, -X sets the method, -v shows the request and response headers,
 //! -s is silent, -S still shows errors when silent. Proxies come from
-//! `http_proxy`/`https_proxy`.
+//! `http_proxy`/`https_proxy`. HTTPS certificates are checked against
+//! /etc/ssl/certs/ca-bundle.pem (or `SSL_CERT_FILE`, or --cacert FILE);
+//! -k skips the check. A refused certificate exits with status 60, another
+//! TLS failure with 35.
 #![no_std]
 #![no_main]
 
@@ -28,7 +32,7 @@ pub fn main() -> i32 {
     while i < args.len() {
         let a = &args[i];
         if a.len() > 1 && a.starts_with('-') && !a.starts_with("--") {
-            let spec = "sSiILfvOo:X:d:H:A:m:";
+            let spec = "sSiILfvkOo:X:d:H:A:m:";
             let chars: Vec<char> = a[1..].chars().collect();
             let mut k = 0;
             while k < chars.len() {
@@ -73,12 +77,14 @@ pub fn main() -> i32 {
                 ("user-agent", 'A'),
                 ("max-time", 'm'),
                 ("show-error", 'S'),
+                ("insecure", 'k'),
+                ("cacert", '#'),
             ];
             let Some(&(_, c)) = map.iter().find(|(n, _)| *n == long) else {
                 eprintln!("curl: option --{long}: is unknown");
                 return 2;
             };
-            if "oXdHAm".contains(c) {
+            if "oXdHAm#".contains(c) {
                 i += 1;
                 opts.push((c, args.get(i).cloned().unwrap_or_default()));
             } else {
@@ -102,8 +108,10 @@ pub fn main() -> i32 {
     let mut agent = String::from("curl/8.0 (Rux32)");
     let mut out_file: Option<String> = None;
     let mut timeout_ms = 0;
+    let mut cacert: Option<String> = None;
     for (c, v) in &opts {
         match c {
+            '#' => cacert = Some(v.clone()),
             'H' => headers.push(v.clone()),
             'X' => method = Some(v.clone()),
             'A' => agent = v.clone(),
@@ -187,6 +195,8 @@ pub fn main() -> i32 {
             user_agent: &agent,
             max_redirects: if has('L') { 50 } else { 0 },
             timeout_ms,
+            insecure: has('k'),
+            cacert: cacert.as_deref(),
         };
         let r = http::fetch(
             &url,
@@ -228,10 +238,17 @@ pub fn main() -> i32 {
             }
             Ok(_) => {}
             Err(e) => {
+                let code = if e.starts_with(http::CERT_ERROR) {
+                    60
+                } else if e.starts_with("TLS") {
+                    35
+                } else {
+                    7
+                };
                 if show_err {
-                    eprintln!("curl: (7) {e}");
+                    eprintln!("curl: ({code}) {e}");
                 }
-                status = 7;
+                status = code;
             }
         }
     }

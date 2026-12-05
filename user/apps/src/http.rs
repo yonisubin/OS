@@ -1,6 +1,8 @@
 //! A small HTTP/1.1 client shared by `wget` and `curl`: URL parsing,
 //! requests through an optional proxy (`http_proxy`, `https_proxy`,
 //! `no_proxy`), chunked and length-delimited bodies, and redirects.
+//! `https` URLs use the in-house TLS 1.3 client (`crates/tls`), checked
+//! against `/etc/ssl/certs/ca-bundle.pem` (or `SSL_CERT_FILE`).
 
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -172,10 +174,88 @@ pub struct Request<'a> {
     pub max_redirects: u32,
     /// Connect/read timeout in milliseconds (0: none).
     pub timeout_ms: u64,
+    /// Skip TLS certificate checks (`curl -k`).
+    pub insecure: bool,
+    /// Trusted roots for TLS instead of the system bundle.
+    pub cacert: Option<&'a str>,
+}
+
+/// The system's trusted roots.
+pub const CA_BUNDLE: &str = "/etc/ssl/certs/ca-bundle.pem";
+
+/// Errors that mean the server's certificate was refused start with this.
+pub const CERT_ERROR: &str = "SSL certificate problem";
+
+/// Loads trusted roots from `path`, `$SSL_CERT_FILE` or the system bundle.
+pub fn trust_store(path: Option<&str>) -> Result<tls::TrustStore, String> {
+    let p = path.or(env::var("SSL_CERT_FILE")).unwrap_or(CA_BUNDLE);
+    let text = ulib::fs::read(p).map_err(|e| format!("{p}: {e}"))?;
+    let store = tls::TrustStore::from_pem(&text);
+    if store.is_empty() {
+        return Err(format!("{p}: no certificates"));
+    }
+    Ok(store)
+}
+
+/// A TCP connection as a TLS transport.
+pub struct StreamIo(pub Stream);
+
+impl tls::Io for StreamIo {
+    fn read(&mut self, buf: &mut [u8]) -> Result<usize, String> {
+        self.0.read(buf).map_err(|e| format!("read: {e}"))
+    }
+    fn write_all(&mut self, data: &[u8]) -> Result<(), String> {
+        self.0.write_all(data).map_err(|e| format!("write: {e}"))
+    }
+}
+
+/// Opens a TLS connection to `host:port` over `s`.
+pub fn tls_connect(
+    s: Stream,
+    host: &str,
+    insecure: bool,
+    cacert: Option<&str>,
+) -> Result<tls::TlsStream<StreamIo>, String> {
+    let store = if insecure && cacert.is_none() {
+        None
+    } else {
+        Some(trust_store(cacert)?)
+    };
+    tls::TlsStream::connect(
+        StreamIo(s),
+        host,
+        store.as_ref(),
+        insecure,
+        ulib::time::now(),
+        &mut ulib::rand::OsRng,
+    )
+    .map_err(|e| e.to_string())
+}
+
+/// A plain or TLS connection.
+enum Conn {
+    Plain(Stream),
+    Tls(alloc::boxed::Box<tls::TlsStream<StreamIo>>),
+}
+
+impl Conn {
+    fn read(&mut self, buf: &mut [u8]) -> Result<usize, String> {
+        match self {
+            Conn::Plain(s) => s.read(buf).map_err(|e| format!("read: {e}")),
+            Conn::Tls(t) => t.read(buf).map_err(|e| e.to_string()),
+        }
+    }
+
+    fn write_all(&mut self, data: &[u8]) -> Result<(), String> {
+        match self {
+            Conn::Plain(s) => s.write_all(data).map_err(|e| e.to_string()),
+            Conn::Tls(t) => t.write_all(data).map_err(|e| e.to_string()),
+        }
+    }
 }
 
 struct Reader {
-    s: Stream,
+    s: Conn,
     buf: Vec<u8>,
     pos: usize,
     eof: bool,
@@ -191,7 +271,7 @@ impl Reader {
             self.pos = 0;
         }
         let mut tmp = [0u8; 8192];
-        let n = self.s.read(&mut tmp).map_err(|e| format!("read: {e}"))?;
+        let n = self.s.read(&mut tmp)?;
         if n == 0 {
             self.eof = true;
             return Ok(false);
@@ -257,16 +337,21 @@ fn once(
     sink: &mut dyn FnMut(&[u8]) -> Result<(), String>,
 ) -> Result<Response, String> {
     let proxy = proxy_for(url);
-    if url.scheme == "https" && proxy.is_none() {
-        return Err(String::from(
-            "HTTPS needs TLS, which Rux32 does not have; set https_proxy to an HTTP proxy",
-        ));
-    }
     let (host, port, target) = match &proxy {
         Some(p) => (p.host.clone(), p.port, url.to_text()),
         None => (url.host.clone(), url.port, url.path.clone()),
     };
     let s = connect(&host, port, req.timeout_ms)?;
+    let mut s = if url.scheme == "https" && proxy.is_none() {
+        Conn::Tls(alloc::boxed::Box::new(tls_connect(
+            s,
+            &url.host,
+            req.insecure,
+            req.cacert,
+        )?))
+    } else {
+        Conn::Plain(s)
+    };
     let mut head = format!(
         "{} {target} HTTP/1.1\r\nHost: {}\r\n",
         req.method,

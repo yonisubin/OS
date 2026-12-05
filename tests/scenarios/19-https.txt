@@ -1,0 +1,40 @@
+# HTTPS with the in-house TLS 1.3 client (crates/tls), against the host's
+# `openssl s_server` and a test PKI (tests/tls/mkcerts.sh): an RSA root,
+# a P-384 intermediate, and P-256, RSA and wrong-name leaves.
+@tls > wget -q -O /tmp/ca.pem http://{{HTTP}}/testca.pem && grep -c BEGIN /tmp/ca.pem
+@tls < 1
+@tls > curl -s --cacert /tmp/ca.pem https://{{HTTPS}}/hello.txt
+@tls < hello over TLS
+@tls > curl -s --cacert /tmp/ca.pem -o /tmp/big.bin https://{{HTTPS_RSA}}/big.bin && sha256sum /tmp/big.bin
+@tls < {{BIG_SHA256}}
+# The system bundle does not trust the test root.
+@tls > curl -sS https://{{HTTPS}}/hello.txt; echo status=$?
+@tls < unknown issuer
+@tls < status=60
+@tls > curl -sk https://{{HTTPS}}/hello.txt
+@tls < hello over TLS
+@tls > curl -sS --cacert /tmp/ca.pem https://{{HTTPS_WRONG}}/hello.txt; echo status=$?
+@tls < name mismatch
+@tls < status=60
+@tls > SSL_CERT_FILE=/tmp/ca.pem wget -q -O - https://{{HTTPS}}/hello.txt
+@tls < hello over TLS
+@tls > wget -q --ca-certificate=/tmp/ca.pem -O - https://{{HTTPS_WRONG}}/hello.txt; echo status=$?
+@tls < status=5
+@tls > wget -q --no-check-certificate -O - https://{{HTTPS_WRONG}}/hello.txt
+@tls < hello over TLS
+@tls > tlsinfo --cacert /tmp/ca.pem {{HTTPS_RSA}}
+@tls < cipher    TLS_AES_256_GCM_SHA384
+@tls < subject CN=rsa test
+@tls < issuer  CN=Rux32 Test Intermediate, O=Rux32
+@tls < key     ECDSA P-384
+@tls < verify    ok
+@tls > tlsinfo -k {{HTTPS}}; echo status=$?
+@tls < cipher    TLS_CHACHA20_POLY1305_SHA256
+@tls < verify    FAILED: unknown issuer
+@tls < status=1
+# The public internet, checked against the bundled Mozilla roots
+# (only with RUX32_NET_EXTERNAL=1).
+@net > curl -sSI https://example.com/ | head -1
+@net < HTTP/1.1 200
+@net > tlsinfo example.com | grep verify
+@net < verify    ok

@@ -1,13 +1,16 @@
 //! wget: download files over HTTP.
 //!
 //! Usage: wget [-q] [-S] [-O FILE] [-U AGENT] [-T SECS] [--header=H]
-//!             [--post-data=DATA] [--max-redirect=N] URL...
+//!             [--post-data=DATA] [--max-redirect=N]
+//!             [--no-check-certificate] [--ca-certificate=FILE] URL...
 //!
 //! Saves each URL to a file named after it (index.html for a directory),
 //! or to FILE with -O (`-O -` writes to standard output). Redirects are
-//! followed (up to 20). -S prints the server's response headers. HTTPS
-//! and other sites are reached through the proxy in `http_proxy` or
-//! `https_proxy` when set. Exits 8 when the server answers with an error.
+//! followed (up to 20). -S prints the server's response headers. Sites
+//! are reached through the proxy in `http_proxy` or `https_proxy` when
+//! set; otherwise HTTPS uses TLS 1.3 with certificates checked against
+//! /etc/ssl/certs/ca-bundle.pem (or `SSL_CERT_FILE`). Exits 8 when the
+//! server answers with an error, 5 when its certificate is refused.
 #![no_std]
 #![no_main]
 
@@ -34,6 +37,8 @@ pub fn main() -> i32 {
     let mut post: Option<String> = None;
     let mut max_redirects = 20;
     let mut timeout_ms = 0;
+    let mut insecure = false;
+    let mut cacert: Option<String> = None;
     for (o, v) in opts {
         match o {
             'q' => quiet = true,
@@ -50,6 +55,8 @@ pub fn main() -> i32 {
                     "user-agent" => agent = String::from(val),
                     "quiet" => quiet = true,
                     "output-document" => output = Some(String::from(val)),
+                    "no-check-certificate" => insecure = true,
+                    "ca-certificate" => cacert = Some(String::from(val)),
                     _ => {
                         eprintln!("wget: unknown option --{k}");
                         return 2;
@@ -90,6 +97,8 @@ pub fn main() -> i32 {
             user_agent: &agent,
             max_redirects,
             timeout_ms,
+            insecure,
+            cacert: cacert.as_deref(),
         };
         let r = http::fetch(
             &url,
@@ -149,7 +158,11 @@ pub fn main() -> i32 {
             }
             Err(e) => {
                 eprintln!("wget: {e}");
-                status = 4;
+                status = if e.starts_with(http::CERT_ERROR) {
+                    5
+                } else {
+                    4
+                };
             }
         }
         if let Some(f) = fd {

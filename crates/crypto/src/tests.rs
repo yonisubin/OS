@@ -269,3 +269,25 @@ fn poly1305_rfc8439() {
         hex("a8061dc1305136c6c22b8baf0c0127a9")
     );
 }
+
+#[test]
+fn p384_signatures() {
+    let pk = hex(P384_PUB);
+    let m = hex(MSG);
+    let h = sha2::sha384(&m);
+    let (r, s) = (hex(P384_R), hex(P384_S));
+    assert!(ecdsa::verify_p384(&pk, &h, &r, &s));
+    assert!(!ecdsa::verify_p384(&pk, &sha2::sha384(b"x"), &r, &s));
+    let mut bad = r.clone();
+    bad[0] ^= 1;
+    assert!(!ecdsa::verify_p384(&pk, &h, &bad, &s));
+    // A SHA-256 hash is shorter than the order: used whole.
+    assert!(ecdsa::verify_p384(
+        &pk,
+        &sha2::sha256(&m),
+        &hex(P384_R_SHA256),
+        &hex(P384_S_SHA256)
+    ));
+    // A P-384 key is not a P-256 key.
+    assert!(!ecdsa::verify(&pk, &h, &r, &s));
+}

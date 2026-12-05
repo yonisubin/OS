@@ -44,6 +44,8 @@ Commands:
               hosts it on http://127.0.0.1:8032, `test` runs the headless
               browser test (desktop and phone)
   utils-test  Golden tests of user programs on the user-mode emulator
+  ca-bundle   Regenerate user/rootfs/etc/ssl/certs/ca-bundle.pem from the
+              host's Mozilla roots (/usr/share/ca-certificates/mozilla)
   bundle      Build the release bundle for this platform
               (target/bundle/rux32-<platform>.tar.gz or .zip)
   rxc-test    Golden tests of the rxc compiler (vs rustc)  (RXC_TEST=name)
@@ -135,9 +137,46 @@ fn main() {
         "bundle" => {
             bundle::bundle(&opts);
         }
+        "ca-bundle" => ca_bundle(),
         "help" | "-h" | "--help" => println!("{USAGE}"),
         other => fail(&format!("unknown command `{other}`\n\n{USAGE}")),
     }
+}
+
+/// Writes the guest's trusted roots from the host's Mozilla set. Only that
+/// directory is read: /etc/ssl/certs may also hold local (proxy) CAs.
+fn ca_bundle() {
+    let src = Path::new("/usr/share/ca-certificates/mozilla");
+    let mut names: Vec<PathBuf> = std::fs::read_dir(src)
+        .unwrap_or_else(|e| fail(&format!("{}: {e}", src.display())))
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "crt"))
+        .collect();
+    names.sort();
+    let date = Command::new("date")
+        .args(["-u", "+%Y-%m-%d"])
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_default();
+    let mut out = format!(
+        "# Trusted root certificates for Rux32 ({} roots).\n\
+         # The Mozilla root program set, from the host's ca-certificates\n\
+         # package ({}), on {date}.\n\
+         # Regenerate with: cargo xtask ca-bundle\n",
+        names.len(),
+        src.display()
+    );
+    for p in &names {
+        let pem = std::fs::read_to_string(p).unwrap();
+        let name = p.file_stem().unwrap().to_string_lossy().replace('_', " ");
+        out.push_str(&format!("\n# {name}\n{}", pem.trim_end()));
+        out.push('\n');
+    }
+    let dst = root().join("user/rootfs/etc/ssl/certs/ca-bundle.pem");
+    std::fs::create_dir_all(dst.parent().unwrap()).unwrap();
+    std::fs::write(&dst, out).unwrap();
+    println!("{}: {} roots", dst.display(), names.len());
 }
 
 pub fn fail(msg: &str) -> ! {

@@ -395,13 +395,40 @@ Tests:
   - hashes and key derivation: `sha2` (SHA-224/256/384/512 behind a `Hash` trait), `hmac` and `hkdf` (generic over `Hash`), `ct::eq` (constant-time comparison);
   - ciphers: `chacha20`, `poly1305`, `aead` (ChaCha20-Poly1305 per RFC 8439, and an `Aead` enum over it and AES-GCM), `aes` and `gcm` (AES-128/256-GCM);
   - Curve25519: `x25519` (RFC 7748) and `ed25519` (RFC 8032 sign and verify, rejecting S >= l), over a TweetNaCl-style field of 16 limbs in `i64` (`field25519`), which suits RV32's 32×32→64 multiplies;
-  - verification only: `bignum` (Montgomery arithmetic on `u32` limbs), `rsa` (PKCS#1 v1.5 and PSS with SHA-256/384/512) and `p256` (ECDSA, Jacobian coordinates, Shamir's double-scalar multiply).
+  - verification only: `bignum` (Montgomery arithmetic on `u32` limbs), `rsa` (PKCS#1 v1.5 and PSS with SHA-256/384/512) and `ecdsa` (P-256 and P-384 from curve parameters, Jacobian coordinates, Shamir's double-scalar multiply; `p256::verify` remains as an alias).
   - AES uses lookup tables and the big-number code is not constant-time; both are noted in the source. ChaCha20-Poly1305 is the preferred cipher.
 - **Randomness:** `crypto::rand::Rng` is the generator trait; `ulib::rand::OsRng` implements it over `getrandom`. The kernel generator (`fs/dev.rs`) is now ChaCha20 with fast key erasure: each request re-keys from the first output block, timer readings are hashed into the key on every call, the initial key hashes a burst of timer readings, and writes to `/dev/random` are mixed in.
 - **Users:** `textkit::hash` re-exports SHA-256 and HMAC-SHA256 from the crate, so `crypt` and the checksum tools share one implementation. `hashsum` adds `sha224sum`, `sha384sum` and `sha512sum`; `cryptotest [-v]` times the primitives on the running machine.
 - **Tests:**
   - host: FIPS 180-4 (including a million `a`s), RFC 7748 (including 1,000 iterations), RFC 8032 and RFC 8439 vectors, plus known answers for every primitive generated with Python's `hashlib` and `cryptography` (`vectors.rs`), with RSA-2048 PKCS#1/PSS and P-256 ECDSA fixtures. Every AEAD and signature case is also checked with a flipped bit.
   - guest: the `cryptography` selftest case recomputes RFC answers on RV32 and checks `getrandom`.
+
+## T2: TLS 1.3 client (`crates/tls`) and HTTPS
+
+- **The crate:** `no_std` + `alloc`, depends only on `crypto`, and does no I/O itself.
+  - `client::Client` is a sans-I/O state machine (`feed` bytes in, `take_output` bytes out). It follows RFC 8446:
+    - ClientHello with SNI (left out for IP addresses), ALPN `http/1.1`, a 32-byte legacy session id and supported_versions 1.3;
+    - X25519 key share only;
+    - suites CHACHA20_POLY1305_SHA256 (preferred), AES_128_GCM_SHA256 and AES_256_GCM_SHA384;
+    - HelloRetryRequest (message-hash transcript, cookie echo);
+    - CertificateVerify with ECDSA P-256/P-384, RSA-PSS and Ed25519; both Finished messages;
+    - a compatibility ChangeCipherSpec; KeyUpdate in both directions; NewSessionTicket ignored; alerts sent on failure and close_notify on close.
+  - `keys` holds the suites and the HKDF key schedule; `record` holds the record layer (per-direction sequence numbers, inner content types, padding, 16 KiB fragments).
+  - `der`, `pem` and `x509` parse certificates: names, validity, RSA/P-256/P-384/Ed25519 keys, subjectAltName (DNS and IP), basicConstraints and keyUsage.
+  - `verify::verify_chain` builds the chain from the leaf, trying trusted roots before the certificates the server sent. Each link checks the signature (RSA PKCS#1 v1.5/PSS, ECDSA, Ed25519), the dates, the CA flag, path length and keyCertSign. The host is matched against SAN names with a leftmost-label wildcard (CN only when there are no SANs). Errors are typed (`CertError`): unknown issuer, expired, not yet valid, name mismatch, bad signature, not a CA, chain too long.
+  - `stream::TlsStream` drives a `Client` over any `Io` transport.
+  - Not supported: P-521 keys, client certificates, resumption and 0-RTT.
+- **Trust store:** `/etc/ssl/certs/ca-bundle.pem` holds the Mozilla root set (117 roots). `cargo xtask ca-bundle` regenerates it from the host's `/usr/share/ca-certificates/mozilla/` only, never from `/etc/ssl/certs`, which can hold local proxy CAs.
+- **Userland:**
+  - `apps::http` uses TLS for `https://` URLs when no proxy is set. The trust store comes from `--cacert`, then `SSL_CERT_FILE`, then the bundle.
+  - `curl` gains `-k`/`--insecure` and `--cacert FILE`; it exits 60 on certificate errors and 35 on other TLS errors.
+  - `wget` gains `--no-check-certificate` and `--ca-certificate=FILE`; it exits 5 on certificate errors.
+  - `tlsinfo [-k] [--cacert FILE] HOST[:PORT]` prints the protocol, suite, ALPN, handshake time, each certificate and the result of verification.
+  - The browser version still uses its `fetch` gateway through `https_proxy`.
+- **Tests:**
+  - host (`cargo test -p tls`): record round trips and padding, the key schedule, DER times and PEM. Chain checks run against a test PKI made by `tests/tls/mkcerts.sh` (RSA root, P-384 intermediate, EC/RSA/Ed25519 leaves, a wrong-name leaf and a leaf-signed impostor). They cover good chains, unknown issuer, an untrusted root sent by the server, expiry, a tampered signature, a non-CA issuer, wildcards and name mismatch. Handshakes and downloads run against `openssl s_server` for every suite and key type, including a HelloRetryRequest (`-stateless`). The bundled roots must parse.
+  - Interoperability with OpenSSL covers the key schedule, so the RFC 8448 trace is not used.
+  - guest: scenario `19-https.txt` (`@tls` steps, skipped when `openssl` is missing). xtask starts `openssl s_server -WWW` servers with the test PKI (`{{HTTPS}}`, `{{HTTPS_RSA}}`, `{{HTTPS_WRONG}}`) and serves the CA at `/testca.pem`. The steps check downloads with `--cacert` and `SSL_CERT_FILE`, `-k`, certificate-error exit codes, and `tlsinfo`. `@net` steps reach example.com only with `RUX32_NET_EXTERNAL=1`. The `tls_roots` selftest case parses the bundle and checks the ISRG roots' self-signatures.
 
 ## Source map
 
@@ -435,7 +462,10 @@ Tests:
 | `kernel/src/net/` | Sockets: socket files, Unix sockets, internet sockets and network devices |
 | `kernel/src/drivers/virtio/net.rs` | virtio-net driver |
 | `crates/textkit` | Regex, hashes, DEFLATE/gzip, float maths (shared by programs) |
-| `crates/crypto` | Hashes, HMAC/HKDF, AEADs, X25519, Ed25519, RSA and P-256 verification |
+| `crates/crypto` | Hashes, HMAC/HKDF, AEADs, X25519, Ed25519, RSA and ECDSA (P-256/P-384) verification |
+| `crates/tls` | TLS 1.3 client, X.509 parsing and chain verification |
+| `user/rootfs/etc/ssl/certs/ca-bundle.pem` | Trusted root certificates (Mozilla set) |
+| `tests/tls/mkcerts.sh` | Test PKI for the TLS host tests and scenario 19 |
 | `tests/utils/` | Golden tests for user programs (`cargo xtask utils-test`) |
 | `xtask/` | `cargo xtask build/run/test` |
 | `kernel/src/drivers/virtio/{gpu,input}.rs`, `kernel/src/fs/{gfxdev,memfd,pty}.rs`, `kernel/src/mm/shared.rs` | Graphics devices, memfds, pseudo-terminals, shared mappings (see GUI.md) |
