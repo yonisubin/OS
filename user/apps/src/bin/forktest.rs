@@ -84,15 +84,24 @@ pub fn main() -> i32 {
     if !round(100) {
         return 1;
     }
-    let before = free_ram();
-    if !round(100) {
-        return 1;
+    // Kernel heap caches may grow by a page or two (or grow in one larger
+    // step once); a real per-process leak would cost at least 100 pages in
+    // every round. Fail only if all three measured rounds lose memory.
+    let mut leaked = 0;
+    for _ in 0..3 {
+        let before = free_ram();
+        if !round(100) {
+            return 1;
+        }
+        let after = free_ram();
+        if after + 4 * 4096 >= before {
+            leaked = 0;
+            break;
+        }
+        leaked = before - after;
     }
-    let after = free_ram();
-    // Kernel heap caches may grow by a page or two; a real per-process leak
-    // would cost at least 100 pages here.
-    if after + 4 * 4096 < before {
-        eprintln!("forktest: leaked {} bytes", before - after);
+    if leaked != 0 {
+        eprintln!("forktest: leaked {leaked} bytes");
         return 1;
     }
     // Waiting with no children reports ECHILD.

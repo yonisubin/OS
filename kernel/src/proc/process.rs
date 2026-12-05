@@ -77,6 +77,12 @@ pub fn exit_with_status(status: i32) -> ! {
         }
     }
 
+    // From here on the task must not be preempted: a timer tick after it
+    // becomes a zombie would drop it from the run queue (the scheduler
+    // skips tasks that are not runnable) before its parent is woken, and
+    // the parent would sleep in wait4 until something else woke it.
+    // `exit_current` switches away with interrupts still off.
+    let _ = crate::arch::riscv32::disable_interrupts();
     let parent = {
         let mut inner = task.inner.lock();
         inner.state = State::Zombie;
