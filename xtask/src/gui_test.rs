@@ -17,6 +17,8 @@
 //!   (a numbered copy), and moves both files to the Trash (Delete);
 //! - opens Settings, closes it with Alt+F4, and sets a green accent with
 //!   `settings -s`, which every window must pick up at once;
+//! - locks the screen with Super+L and unlocks it with the password,
+//!   posts a notification with `notify-send` and saves a screenshot;
 //! - checks the final screenshot for the panel, a terminal and the window.
 
 use crate::{check, fail, out_dir, root};
@@ -97,6 +99,11 @@ const SCRIPT: &str = "\
 6050 key 62 1
 6100 key 62 0
 6150 key 56 0
+20000 key 125 1
+20050 key 38 1
+20100 key 38 0
+20150 key 125 0
+24000 type rux32\\n
 ";
 
 struct Guest {
@@ -316,6 +323,17 @@ pub fn run(kernel: &std::path::Path, files: &[(String, u16, Vec<u8>)]) {
             30,
         );
         step(ok, "settings -s saves a setting", &mut failures);
+        // Super+L 20 s after Settings started, the password at 24 s.
+        let ok = g.wait(from, "wsd: locked", 40);
+        step(ok, "Super+L locks the screen", &mut failures);
+        let ok = g.wait(from, "wsd: unlocked", 30);
+        step(ok, "the password unlocks it", &mut failures);
+        let ok = g.poll(
+            "notify-send -t 0 'Test notification' 'from the GUI test'; screenshot /tmp/shot.ppm >/dev/null; wc -c < /tmp/shot.ppm\n",
+            "921615",
+            30,
+        );
+        step(ok, "screenshot saves the screen", &mut failures);
         std::thread::sleep(Duration::from_secs(5));
     }
     g.send("poweroff\n");
@@ -359,6 +377,16 @@ pub fn run(kernel: &std::path::Path, files: &[(String, u16, Vec<u8>)]) {
             step(
                 green > 5_000,
                 "screenshot: windows follow the new accent colour",
+                &mut failures,
+            );
+            // The notification stays in the top-right corner.
+            let toast = (0..80)
+                .flat_map(|y| (W - 300..W).map(move |x| (x, y)))
+                .filter(|&(x, y)| pixel(px, x, y) == (0x26, 0x2b, 0x33))
+                .count();
+            step(
+                toast > 5_000,
+                "screenshot: notification shown",
                 &mut failures,
             );
             println!("gui test: screenshot {}", shot.display());

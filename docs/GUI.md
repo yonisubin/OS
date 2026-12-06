@@ -38,6 +38,10 @@ The design and milestones (G1–G7) are in [GUI_PLAN.md](GUI_PLAN.md); what come
   - Right-click for the context menu, including **Open With** and **Open Terminal Here**. Alt+Enter shows properties: size, owner, dates, and permission checkboxes.
 - **Opening files:** each application's `/usr/share/applications/*.app` file names the types it opens (`Types=.txt text/plain …`). `open FILE` uses the default application, `open -a APP FILE` a given one, `open -l FILE` lists the candidates, and `open -d TYPE APP` sets the default (kept in `~/.config/rux/defaults`).
 - **File dialogs:** Text Editor and Image Viewer open and save through the file chooser (Ctrl+O): places, a **Recent** list (`~/.local/share/recent`), a filter by type, and a check before replacing a file.
+- **Panel status area:** a CPU and memory meter (click it for System Monitor), the notification bell (unread count; click for the history, "do not disturb" and "Clear all"), the workspace pager and the clock (click it for a calendar; `<` and `>` change the month, the title goes back to today).
+- **Notifications** appear in the top-right corner for a few seconds; click one to dismiss it. Programs post them with the `Notify` message, and the shell with `notify-send [-u low|normal|critical] [-t MS] [-a APP] TITLE [BODY]` (`-t 0` keeps it until clicked). With "do not disturb" only critical ones pop up; all go to the history.
+- **Session:** Super+L (or `session lock`) locks the screen until the session user's password is typed. **Power…** at the top of the menu (or `session`) offers Lock, Log Out, Restart and Shut Down. The screen blanks after 15 idle minutes and can lock itself too (`[session]` in the settings). Programs in `~/.config/autostart/*.app` start with the desktop.
+- **Screenshots:** Print Screen saves the screen, Alt+Print Screen the focused window, to `~/Pictures/Screenshot-DATE-TIME.ppm`. `screenshot [-w] [FILE]` does the same from the shell. Only the session's user and root may take them.
 - **Settings:** the **Settings** application changes the theme (light, dark, high contrast), accent colour, control size, desktop background (colour gradients or a picture), desktop icons, clock format, double-click speed, left-handed buttons and natural scrolling, and sets default applications. It also shows the network interfaces, manages user accounts (as root) and shows system information. Changes apply at once to every window and the window decorations.
   - Settings are INI files: system defaults in `/etc/xdg-rux/desktop.conf`, each user's choices in `~/.config/rux/desktop.conf`.
   - From the shell: `settings -s appearance theme dark`, `settings -u appearance theme` (back to the default), `settings -g clock 24h`. Quote colours (`'#16a34a'`), since `#` starts a shell comment.
@@ -56,6 +60,9 @@ The design and milestones (G1–G7) are in [GUI_PLAN.md](GUI_PLAN.md); what come
 | `textpad` | Text editor with line numbers, auto-indent, mouse selection, undo/redo and the clipboard. Ctrl+N, Ctrl+O, Ctrl+S; asks before discarding changes. |
 | `clip` | The clipboard from the shell: `clip` copies standard input, `clip -o` prints. |
 | `wmctl` | The window manager from the shell: `wmctl` lists windows (id, workspace, geometry, state, title); `wmctl ws N`, `wmctl move ID N` and `wmctl activate ID`. |
+| `notify-send` | Posts a desktop notification. |
+| `screenshot` | Saves the screen (`-w`: the focused window) as PPM. |
+| `session` | Lock, log out, restart or shut down (a dialog, or `session lock` and so on). |
 | `settings` | Desktop settings (see **Settings** above). `settings PAGE` opens a page; `-s`, `-u` and `-g` change and read settings from the shell. |
 | `sysmon` | CPU and memory graphs, load average and the process list (from `/proc`). **End process** sends SIGTERM. |
 | `imgview` | Shows PPM, PGM and BMP images scaled to fit; Ctrl+O opens another. Try `/usr/share/images/hills.ppm`. |
@@ -159,6 +166,8 @@ The block device is slot 0 and the network card slot 1. QEMU fills virtio slots 
 
 **Version 5** (G12) added settings: a client that saved new settings sends `ReloadConfig`; the server re-reads them (decoration colours, left-handed buttons, natural scrolling) and sends `ConfigChanged` to every client, so windows re-theme themselves.
 
+**Version 6** (G11) added `Notify` (shown by the server as a toast, and passed to panels as `Notification` for the history), `Lock`, `Logout`, and `Capture{path, window}` answered with `CaptureDone{ok, text}` (refused unless the client runs as root or as the session user).
+
 **Window flags:**
 - `DECORATED`: server-drawn title bar and border.
 - `RESIZABLE`.
@@ -205,6 +214,7 @@ Pointer coordinates are relative to the window's content area. Key events carry 
   - `UiWindow` (`gui::uiwin`): a window showing a `ui` tree. It converts server events, follows resizes and paces frames;
   - `gui::dialogs`: modal message and input dialogs; `gui::filechooser`: open, save and folder dialogs;
   - `gui::config`: loading and saving settings files and announcing changes; `UiWindow` applies the theme and double-click time and follows `ConfigChanged`. `gui::deco` derives the window decoration colours from the theme;
+  - `gui::notify` (toasts and the lock screen, drawn by wsd) and `gui::panelui` (the panel's meter, bell, history and calendar); `ui::calendar` has the date arithmetic;
   - `gui::run_capture` (run a program and collect its output) and `gui::system_info`;
   - `gui::apps` (applications from `/usr/share/applications`), `gui::assoc` (file types, default applications, recent files) and `gui::fileops` (recursive copy, move and delete, the Trash);
   - older hand-drawn widgets (`Button`, `TextField`, `ListView`, `Menu`), used by the apps not yet ported;
@@ -244,5 +254,6 @@ Pointer coordinates are relative to the window's content area. Key events carry 
   - asks `open -l` for a text file's default application;
   - in Files, selects all, copies and pastes into the same folder (checking the numbered copy) and moves both files to the Trash with Delete;
   - opens Settings and closes it with Alt+F4, then sets a green accent with `settings -s`;
-  - checks the final screenshot for the panel, a terminal, the About window and title bars in the new accent colour.
+  - locks the screen with Super+L and unlocks it by typing the password, posts a notification and saves a screenshot with `screenshot`;
+  - checks the final screenshot for the panel, a terminal, the About window and title bars in the new accent colour, and the notification.
 - **The browser test** (`cargo xtask web test`) checks that the page switches to the desktop, and that the Screen and Terminal views both work.

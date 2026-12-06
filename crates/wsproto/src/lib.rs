@@ -19,7 +19,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 pub const SOCKET_PATH: &str = "/run/wsd.sock";
-pub const VERSION: u32 = 5;
+pub const VERSION: u32 = 6;
 const HEADER: usize = 8;
 /// Largest payload accepted (protects against garbage).
 pub const MAX_PAYLOAD: usize = 64 * 1024;
@@ -377,6 +377,38 @@ pub enum Msg {
     ReloadConfig,
     /// Server -> every client: settings changed (re-read and re-theme).
     ConfigChanged,
+    // ---- v6: notifications and session ----
+    /// Client -> server: show a notification (`timeout_ms` 0 = until
+    /// clicked; `urgency` 0 low, 1 normal, 2 critical).
+    Notify {
+        app: String,
+        title: String,
+        body: String,
+        urgency: u8,
+        timeout_ms: u32,
+    },
+    /// Server -> panels: a notification was posted (for the history).
+    Notification {
+        app: String,
+        title: String,
+        body: String,
+        urgency: u8,
+    },
+    /// Client -> server: lock the screen.
+    Lock,
+    /// Client -> server: end the session (the server exits).
+    Logout,
+    /// Client -> server: save the screen (or the focused window) as a
+    /// picture at `path` (empty: in the user's Pictures folder).
+    Capture {
+        path: String,
+        window: bool,
+    },
+    /// Server -> client: the result of `Capture` (the file, or why not).
+    CaptureDone {
+        ok: bool,
+        text: String,
+    },
 }
 
 impl Msg {
@@ -753,6 +785,44 @@ pub fn encode(m: &Msg) -> Vec<u8> {
         Msg::ListWindows => 17,
         Msg::ReloadConfig => 18,
         Msg::ConfigChanged => 117,
+        Msg::Notify {
+            app,
+            title,
+            body,
+            urgency,
+            timeout_ms,
+        } => {
+            w.str(app);
+            w.str(title);
+            w.str(body);
+            w.u8(*urgency);
+            w.u32(*timeout_ms);
+            19
+        }
+        Msg::Notification {
+            app,
+            title,
+            body,
+            urgency,
+        } => {
+            w.str(app);
+            w.str(title);
+            w.str(body);
+            w.u8(*urgency);
+            118
+        }
+        Msg::Lock => 20,
+        Msg::Logout => 21,
+        Msg::Capture { path, window } => {
+            w.str(path);
+            w.u8(*window as u8);
+            22
+        }
+        Msg::CaptureDone { ok, text } => {
+            w.u8(*ok as u8);
+            w.str(text);
+            119
+        }
     };
     let mut out = Vec::with_capacity(HEADER + w.0.len());
     out.extend_from_slice(&kind.to_le_bytes());
@@ -952,6 +1022,29 @@ fn decode_payload(kind: u16, p: &[u8]) -> Result<Msg, Malformed> {
         17 => Msg::ListWindows,
         18 => Msg::ReloadConfig,
         117 => Msg::ConfigChanged,
+        19 => Msg::Notify {
+            app: r.str()?,
+            title: r.str()?,
+            body: r.str()?,
+            urgency: r.u8()?,
+            timeout_ms: r.u32()?,
+        },
+        118 => Msg::Notification {
+            app: r.str()?,
+            title: r.str()?,
+            body: r.str()?,
+            urgency: r.u8()?,
+        },
+        20 => Msg::Lock,
+        21 => Msg::Logout,
+        22 => Msg::Capture {
+            path: r.str()?,
+            window: r.bool()?,
+        },
+        119 => Msg::CaptureDone {
+            ok: r.bool()?,
+            text: r.str()?,
+        },
         _ => return Err(Malformed),
     })
 }
@@ -1182,6 +1275,29 @@ mod tests {
             Msg::ListWindows,
             Msg::ReloadConfig,
             Msg::ConfigChanged,
+            Msg::Notify {
+                app: "mail".into(),
+                title: "New message".into(),
+                body: "Hello\nthere".into(),
+                urgency: 2,
+                timeout_ms: 0,
+            },
+            Msg::Notification {
+                app: String::new(),
+                title: "t".into(),
+                body: String::new(),
+                urgency: 1,
+            },
+            Msg::Lock,
+            Msg::Logout,
+            Msg::Capture {
+                path: "/tmp/s.ppm".into(),
+                window: true,
+            },
+            Msg::CaptureDone {
+                ok: false,
+                text: "denied".into(),
+            },
             Msg::Hotkey {
                 code: 20,
                 modifiers: 6,

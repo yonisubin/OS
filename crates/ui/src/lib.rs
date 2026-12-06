@@ -23,6 +23,7 @@
 
 extern crate alloc;
 
+pub mod calendar;
 pub mod config;
 pub mod files;
 pub mod icons;

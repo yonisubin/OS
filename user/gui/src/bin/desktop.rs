@@ -12,6 +12,7 @@ use gfx::font::{SANS, SANS_BOLD, SANS_LARGE};
 use gfx::Surface;
 use gfx::{rgb, Rect};
 use gui::apps::{self, draw_icon, App, Icon};
+use gui::panelui::*;
 use gui::theme::*;
 use gui::widgets::ClickTracker;
 use gui::{flags, Display, Msg, Window};
@@ -30,6 +31,18 @@ const PAGER_W: i32 = 36;
 /// `panel_hit` codes for the start button and the pager cells.
 const HIT_START: usize = usize::MAX;
 const HIT_PAGER: usize = usize::MAX - 16;
+/// The launcher's link to the session dialog.
+const POWER: &str = "Power…";
+const HIT_BELL: usize = usize::MAX - 1;
+const HIT_CLOCK: usize = usize::MAX - 2;
+const HIT_METER: usize = usize::MAX - 3;
+
+/// A popup opened from the panel's status area.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pop {
+    Calendar(i32, u32),
+    History,
+}
 
 struct Desktop {
     apps: Vec<App>,
@@ -51,6 +64,15 @@ struct Desktop {
     /// Settings, and the wallpaper picture scaled to the wall (with its path).
     look: Appearance,
     wallpaper: Option<(String, Surface)>,
+    /// Notifications received (title, body), newest first, and how many
+    /// are unread; "do not disturb".
+    history: Vec<(String, String)>,
+    unread: usize,
+    quiet: bool,
+    popup: Option<(Pop, Window)>,
+    cpu_prev: (u64, u64),
+    cpu: u32,
+    mem: u32,
 }
 
 fn clock_text(look: &Appearance) -> String {
@@ -84,6 +106,27 @@ fn load_wallpaper(path: &str, w: u32, h: u32) -> Option<Surface> {
 
 fn launch(app: &App) {
     let _ = gui::spawn(&app.path, &[]);
+}
+
+/// Starts the programs in `~/.config/autostart/*.app` (the same format as
+/// `/usr/share/applications`).
+fn autostart() {
+    let dir = fs::join(env::var("HOME").unwrap_or("/"), ".config/autostart");
+    let mut names: Vec<String> = fs::read_dir(&dir)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|e| e.name)
+        .filter(|n| n.ends_with(".app"))
+        .collect();
+    names.sort();
+    for n in names {
+        let Ok(text) = fs::read(&fs::join(&dir, &n)) else {
+            continue;
+        };
+        if let Some(app) = apps::parse_app(&n, &String::from_utf8_lossy(&text)) {
+            launch(&app);
+        }
+    }
 }
 
 fn desktop_dir() -> String {
@@ -174,6 +217,8 @@ impl Desktop {
     /// Applies changed settings.
     fn reload_settings(&mut self) {
         self.look = gui::config::appearance();
+        self.quiet =
+            gui::config::load(gui::config::DESKTOP).get_bool("notifications", "dnd", false);
         let path = self.look.wallpaper.clone();
         if path.is_empty() {
             self.wallpaper = None;
@@ -255,9 +300,28 @@ impl Desktop {
         SANS_BOLD.width(&self.clock) as i32 + 24
     }
 
+    fn bell_rect(&self) -> Rect {
+        Rect::new(
+            self.panel.width as i32 - self.clock_w() - BELL_W - 2,
+            4,
+            BELL_W,
+            PANEL_H - 8,
+        )
+    }
+
+    fn meter_rect(&self) -> Rect {
+        let b = self.bell_rect();
+        Rect::new(b.x - METER_W - 4, 6, METER_W, PANEL_H - 12)
+    }
+
+    fn clock_rect(&self) -> Rect {
+        let w = self.panel.width as i32;
+        Rect::new(w - self.clock_w(), 0, self.clock_w(), PANEL_H)
+    }
+
     fn pager_rect(&self, i: usize) -> Rect {
         let n = self.workspaces as i32;
-        let x0 = self.panel.width as i32 - self.clock_w() - n * (PAGER_W + 2) - 4;
+        let x0 = self.meter_rect().x - 6 - n * (PAGER_W + 2);
         Rect::new(x0 + i as i32 * (PAGER_W + 2), 6, PAGER_W, PANEL_H - 12)
     }
 
@@ -287,6 +351,8 @@ impl Desktop {
             .map(|i| self.pager_rect(i))
             .collect();
         let all = self.windows.clone();
+        let (bell, meter) = (self.bell_rect(), self.meter_rect());
+        let (unread, quiet, cpu, mem) = (self.unread, self.quiet, self.cpu, self.mem);
         let task_end = pager.first().map_or(w - self.clock_w(), |p| p.x - 6);
         let (cur, sw, sh) = (
             self.workspace as usize,
@@ -393,6 +459,8 @@ impl Desktop {
                 fg,
             );
         }
+        draw_meter(&mut c, meter, cpu, mem);
+        draw_bell(&mut c, bell, unread, quiet, hover == Some(HIT_BELL));
         let cw = SANS_BOLD.width(&clock) as i32;
         c.text(
             SANS_BOLD,
@@ -408,11 +476,115 @@ impl Desktop {
         if Rect::new(6, 4, START_W, PANEL_H - 8).contains(x, y) {
             return Some(HIT_START);
         }
+        if self.bell_rect().contains(x, y) {
+            return Some(HIT_BELL);
+        }
+        if self.meter_rect().contains(x, y) {
+            return Some(HIT_METER);
+        }
+        if self.clock_rect().contains(x, y) {
+            return Some(HIT_CLOCK);
+        }
         if let Some(i) = (0..self.workspaces as usize).find(|&i| self.pager_rect(i).contains(x, y))
         {
             return Some(HIT_PAGER + i);
         }
         (0..self.tasks().len()).find(|&i| self.task_rect(i).contains(x, y))
+    }
+
+    /// Opens (or, if it is open, closes) a status-area popup.
+    fn toggle_popup(&mut self, d: &mut Display, pop: Pop) {
+        let same = self.popup.as_ref().is_some_and(|(p, _)| {
+            matches!(
+                (p, pop),
+                (Pop::History, Pop::History) | (Pop::Calendar(..), Pop::Calendar(..))
+            )
+        });
+        self.popup = None;
+        if same {
+            return;
+        }
+        self.menu = None;
+        let (w, h) = match pop {
+            Pop::Calendar(..) => (CAL_W, CAL_H),
+            Pop::History => (HIST_W, history_height(self.history.len())),
+        };
+        let x = (self.panel.width as i32 - w - 4).max(0);
+        let y = self.wall.height as i32 - h - 4;
+        if let Ok(win) = d.create_window("Panel popup", x, y, w as u32, h as u32, flags::POPUP) {
+            self.popup = Some((pop, win));
+            if pop == Pop::History {
+                self.unread = 0;
+                self.draw_panel();
+            }
+            self.draw_popup();
+        }
+    }
+
+    fn draw_popup(&mut self) {
+        let today = {
+            let (y, m, d, ..) = ulib::time::civil(ulib::time::now());
+            (y as i32, m, d)
+        };
+        let accent = gui::deco::Deco::from_appearance(&self.look).active_bottom;
+        let (history, quiet) = (self.history.clone(), self.quiet);
+        let Some((pop, win)) = self.popup.as_mut() else {
+            return;
+        };
+        let mut c = win.canvas();
+        match *pop {
+            Pop::Calendar(y, m) => draw_calendar(&mut c, y, m, today, accent),
+            Pop::History => draw_history(&mut c, &history, quiet),
+        }
+        win.present_all();
+    }
+
+    fn popup_click(&mut self, d: &mut Display, x: i32, y: i32) {
+        let Some((pop, _)) = self.popup.as_ref() else {
+            return;
+        };
+        match *pop {
+            Pop::Calendar(yy, mm) => {
+                let (ny, nm) = match calendar_hit(x, y) {
+                    Some(CalHit::Prev) => ui::calendar::add_months(yy, mm, -1),
+                    Some(CalHit::Next) => ui::calendar::add_months(yy, mm, 1),
+                    Some(CalHit::Today) => {
+                        let (y, m, ..) = ulib::time::civil(ulib::time::now());
+                        (y as i32, m)
+                    }
+                    None => return,
+                };
+                if let Some(p) = self.popup.as_mut() {
+                    p.0 = Pop::Calendar(ny, nm);
+                }
+                self.draw_popup();
+            }
+            Pop::History => match history_hit(x, y) {
+                Some(HistHit::Quiet) => {
+                    self.quiet = !self.quiet;
+                    let v = if self.quiet { "yes" } else { "no" };
+                    let _ = gui::config::set(gui::config::DESKTOP, "notifications", "dnd", v);
+                    gui::config::changed(d);
+                    self.draw_popup();
+                    self.draw_panel();
+                }
+                Some(HistHit::Clear) => {
+                    self.history.clear();
+                    self.popup = None;
+                    self.draw_panel();
+                }
+                None => {}
+            },
+        }
+    }
+
+    /// Refreshes the CPU and memory meter (about once a second).
+    fn sample_meter(&mut self) {
+        if let Some(now) = cpu_times() {
+            self.cpu = cpu_percent(self.cpu_prev, now);
+            self.cpu_prev = now;
+        }
+        self.mem = mem_percent();
     }
 
     fn open_menu(&mut self, d: &mut Display) {
@@ -447,6 +619,8 @@ impl Desktop {
             deco.active_bottom,
         );
         c.text(SANS_BOLD, 14, 13, "Applications", deco.text_active);
+        let pw = SANS.width(POWER) as i32;
+        c.text(SANS, w - pw - 14, 13, POWER, deco.text_active);
         for (i, app) in apps.iter().enumerate() {
             let row = Rect::new(5, 44 + i as i32 * MENU_ROW, w - 10, MENU_ROW);
             let fg = if hover == Some(i) {
@@ -476,6 +650,27 @@ impl Desktop {
                 self.draw_panel();
             }
             Msg::ConfigChanged => self.reload_settings(),
+            Msg::Notification { title, body, .. } => {
+                self.history.insert(0, (title, body));
+                self.history.truncate(HIST_MAX);
+                if !matches!(self.popup, Some((Pop::History, _))) {
+                    self.unread += 1;
+                }
+                self.draw_panel();
+            }
+            Msg::Focus { id, focused: false }
+                if self.popup.as_ref().is_some_and(|p| p.1.id == id) =>
+            {
+                self.popup = None;
+            }
+            Msg::Pointer {
+                id,
+                kind: pointer::DOWN,
+                x,
+                y,
+                button: button::LEFT,
+                ..
+            } if self.popup.as_ref().is_some_and(|p| p.1.id == id) => self.popup_click(d, x, y),
             Msg::Workspace { current, count } => {
                 if (current, count) != (self.workspace, self.workspaces) {
                     self.workspace = current;
@@ -526,8 +721,12 @@ impl Desktop {
                     }
                 }
                 pointer::DOWN if b == button::LEFT => {
-                    if let Some(i) = self.menu_row(y) {
-                        let _ = x;
+                    let mw = self.menu.as_ref().map_or(0, |m| m.width as i32);
+                    if y < 40 && x > mw - 90 {
+                        let _ = gui::spawn("/bin/session", &[]);
+                        self.menu = None;
+                        self.draw_panel();
+                    } else if let Some(i) = self.menu_row(y) {
                         launch(&self.apps[i]);
                         self.menu = None;
                         self.draw_panel();
@@ -556,6 +755,14 @@ impl Desktop {
                 }
                 pointer::DOWN if b == button::LEFT => match self.panel_hit(x, y) {
                     Some(HIT_START) => self.open_menu(d),
+                    Some(HIT_BELL) => self.toggle_popup(d, Pop::History),
+                    Some(HIT_CLOCK) => {
+                        let (y, m, ..) = ulib::time::civil(ulib::time::now());
+                        self.toggle_popup(d, Pop::Calendar(y as i32, m));
+                    }
+                    Some(HIT_METER) => {
+                        let _ = gui::spawn("/bin/sysmon", &[]);
+                    }
                     Some(i) if i >= HIT_PAGER => {
                         let ws = (i - HIT_PAGER) as u8;
                         let _ = d.send(&Msg::SetWorkspace { ws, wid: 0 });
@@ -657,6 +864,13 @@ pub fn main() -> i32 {
         workspaces: wsproto::WORKSPACES,
         look: Appearance::default(),
         wallpaper: None,
+        history: Vec::new(),
+        unread: 0,
+        quiet: false,
+        popup: None,
+        cpu_prev: cpu_times().unwrap_or((0, 0)),
+        cpu: 0,
+        mem: 0,
     };
     desk.reload_settings();
     if !env::args().iter().any(|a| a == "--no-terminal") {
@@ -664,6 +878,7 @@ pub fn main() -> i32 {
             launch(app);
         }
     }
+    autostart();
     loop {
         d.wait(&[], 1000);
         while let Some(m) = d.next_event() {
@@ -673,11 +888,10 @@ pub fn main() -> i32 {
             return 0;
         }
         {
+            desk.sample_meter();
             let now = clock_text(&desk.look);
-            if now != desk.clock {
-                desk.clock = now;
-                desk.draw_panel();
-            }
+            desk.clock = now;
+            desk.draw_panel();
         }
         desk.refresh_files();
         gui::reap_children();

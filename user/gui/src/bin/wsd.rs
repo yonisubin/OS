@@ -17,6 +17,7 @@ use gfx::font::SANS_BOLD;
 use gfx::{Canvas, Damage, Image, Rect};
 use gui::conn::{UnixListener, UnixStream};
 use gui::deco::Deco;
+use gui::notify::Toast;
 use gui::overlay::{self, MenuEntry, Prompt};
 use gui::theme::*;
 use ui::wm::{self, Snap};
@@ -45,6 +46,15 @@ const KEY_F7: u16 = 65;
 const KEY_F8: u16 = 66;
 const KEY_F11: u16 = 87;
 const KEY_RIGHTMETA: u16 = 126;
+const KEY_L: u16 = 38;
+const KEY_SYSRQ: u16 = 99;
+
+/// The lock screen while it is shown.
+struct LockState {
+    typed: String,
+    msg: String,
+    clock: String,
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Part {
@@ -426,6 +436,23 @@ struct Server {
     deco: gui::deco::Deco,
     left_handed: bool,
     natural_scroll: bool,
+    /// Notifications on screen, oldest first.
+    toasts: Vec<Toast>,
+    next_toast: u32,
+    /// "Do not disturb": only critical notifications are shown.
+    quiet: bool,
+    lock: Option<LockState>,
+    /// Whose session this is (asked for the password when locked).
+    session_user: String,
+    last_input: u64,
+    /// Idle time before the screen blanks / locks (0 = never).
+    blank_ms: u64,
+    lock_idle_ms: u64,
+    blanked: bool,
+    /// Logging out: leave the main loop.
+    quit: bool,
+    /// The desktop settings (clock format for the lock screen).
+    look: ui::config::Appearance,
 }
 
 fn mods_now(s: &Server) -> u8 {
@@ -1235,6 +1262,9 @@ impl Server {
 
     fn on_motion(&mut self) {
         self.cursor_moved = true;
+        if self.lock.is_some() {
+            return;
+        }
         if self.drag.is_some() {
             self.drag_motion();
             return;
@@ -1373,6 +1403,14 @@ impl Server {
             self.buttons |= button;
         } else {
             self.buttons &= !button;
+        }
+        if self.lock.is_some() {
+            return;
+        }
+        if down && self.grab.is_none() && self.drag.is_none() {
+            if let Some(i) = self.toast_at(self.cx, self.cy) {
+                return self.dismiss_toast(i);
+            }
         }
         if self.dnd.is_some() {
             if !down && self.buttons == 0 {
@@ -1750,9 +1788,244 @@ impl Server {
     /// Reads the desktop settings (decorations, pointer options).
     fn load_config(&mut self) {
         let a = gui::config::appearance();
+        self.look = a.clone();
         self.deco = gui::deco::Deco::from_appearance(&a);
         self.left_handed = a.left_handed;
         self.natural_scroll = a.natural_scroll;
+        let ini = gui::config::load(gui::config::DESKTOP);
+        self.quiet = ini.get_bool("notifications", "dnd", false);
+        let min = |k: &str, d: i64| ini.get_int("session", k, d).max(0) as u64 * 60_000;
+        self.blank_ms = min("blank_after_min", 15);
+        self.lock_idle_ms = min("lock_after_min", 0);
+    }
+
+    // ---- notifications ----
+
+    fn screen(&self) -> Rect {
+        Rect::new(0, 0, self.sw, self.sh)
+    }
+
+    fn damage_toasts(&mut self) {
+        let rects = gui::notify::toast_rects(self.screen(), &self.toasts);
+        for r in rects {
+            self.damage
+                .add(Rect::new(r.x - 10, r.y - 10, r.w + 20, r.h + 20));
+        }
+    }
+
+    fn notify(&mut self, app: String, title: String, body: String, urgency: u8, timeout: u32) {
+        for p in self.panels() {
+            let m = Msg::Notification {
+                app: app.clone(),
+                title: title.clone(),
+                body: body.clone(),
+                urgency,
+            };
+            self.send(p, &m);
+        }
+        if self.quiet && urgency < gui::notify::urgency::CRITICAL {
+            return;
+        }
+        self.damage_toasts();
+        let expires = if timeout == 0 {
+            0
+        } else {
+            ulib::time::uptime_ms() + timeout as u64
+        };
+        self.toasts.push(Toast {
+            id: self.next_toast,
+            app,
+            title,
+            body,
+            urgency,
+            expires,
+        });
+        self.next_toast += 1;
+        // At most five at once.
+        if self.toasts.len() > 5 {
+            self.toasts.remove(0);
+        }
+        self.damage_toasts();
+    }
+
+    fn toast_at(&self, x: i32, y: i32) -> Option<usize> {
+        gui::notify::toast_rects(self.screen(), &self.toasts)
+            .iter()
+            .position(|r| r.contains(x, y))
+    }
+
+    fn dismiss_toast(&mut self, i: usize) {
+        self.damage_toasts();
+        self.toasts.remove(i);
+        self.damage_toasts();
+    }
+
+    /// Called about once a second: expires toasts, blanks or locks an
+    /// idle screen.
+    fn housekeeping(&mut self) {
+        let now = ulib::time::uptime_ms();
+        if self
+            .toasts
+            .iter()
+            .any(|t| t.expires != 0 && t.expires <= now)
+        {
+            self.damage_toasts();
+            self.toasts.retain(|t| t.expires == 0 || t.expires > now);
+            self.damage_toasts();
+        }
+        let idle = now.saturating_sub(self.last_input);
+        if self.lock_idle_ms > 0 && idle >= self.lock_idle_ms && self.lock.is_none() {
+            self.lock_screen();
+        }
+        if self.blank_ms > 0 && idle >= self.blank_ms && !self.blanked {
+            self.blanked = true;
+            self.damage.add(self.screen());
+        }
+        // Keep the lock screen's clock current.
+        let clock = self.clock_text();
+        if let Some(l) = &mut self.lock {
+            if l.clock != clock {
+                l.clock = clock;
+                self.damage.add(self.screen());
+            }
+        }
+    }
+
+    fn clock_text(&self) -> String {
+        let (_, _, _, h, m, s, _) = ulib::time::civil(ulib::time::now());
+        self.look.clock(h, m, s)
+    }
+
+    /// Any input: the screen wakes up.
+    fn input_seen(&mut self) {
+        self.last_input = ulib::time::uptime_ms();
+        if self.blanked {
+            self.blanked = false;
+            self.damage.add(self.screen());
+        }
+    }
+
+    // ---- lock screen ----
+
+    fn lock_screen(&mut self) {
+        if self.lock.is_some() {
+            return;
+        }
+        self.close_overlays();
+        self.lock = Some(LockState {
+            typed: String::new(),
+            msg: String::from("Type your password and press Enter"),
+            clock: self.clock_text(),
+        });
+        println!("wsd: locked");
+        self.damage.add(self.screen());
+    }
+
+    fn lock_key(&mut self, code: u16) {
+        let (shift, caps) = (self.shift, self.caps);
+        let user = self.session_user.clone();
+        let Some(l) = &mut self.lock else { return };
+        match code {
+            key::ENTER => {
+                if apps::users::check_password(&user, &l.typed) {
+                    self.lock = None;
+                    println!("wsd: unlocked");
+                } else {
+                    l.typed.clear();
+                    l.msg = String::from("Wrong password, try again");
+                }
+            }
+            key::BACKSPACE => {
+                l.typed.pop();
+            }
+            key::ESC => l.typed.clear(),
+            _ => {
+                if let Some(c) = wsproto::keymap::to_char(code, shift, caps) {
+                    if !c.is_control() && l.typed.len() < 128 {
+                        l.typed.push(c);
+                    }
+                }
+            }
+        }
+        self.damage.add(self.screen());
+    }
+
+    // ---- screenshots ----
+
+    /// Whether a client may take screenshots: root or the session's user.
+    fn may_capture(&self, ci: usize) -> bool {
+        let Some(c) = self.clients[ci].as_ref() else {
+            return false;
+        };
+        match ulib::net::peer_cred(c.sock.fd()) {
+            Ok((_, 0, _)) => true,
+            Ok((_, uid, _)) => {
+                apps::users::by_name(&self.session_user).is_some_and(|u| u.uid == uid)
+            }
+            Err(_) => false,
+        }
+    }
+
+    /// Saves the screen or the focused window as a PPM file.
+    fn capture(&mut self, path: &str, window: bool) -> Result<String, String> {
+        // Draw everything first, so the picture is current.
+        self.compose();
+        let screen = self.screen();
+        let r = if window {
+            let f = self
+                .focus
+                .ok_or_else(|| String::from("no window is focused"))?;
+            let w = self
+                .win(f)
+                .ok_or_else(|| String::from("no window is focused"))?;
+            w.frame().intersect(&screen)
+        } else {
+            screen
+        };
+        let user = apps::users::by_name(&self.session_user);
+        let path = if path.is_empty() {
+            let home = user
+                .as_ref()
+                .map_or(String::from("/root"), |u| u.home.clone());
+            let dir = fs::join(&home, "Pictures");
+            if fs::mkdir(&dir, 0o755).is_ok() {
+                if let Some(u) = &user {
+                    let _ = fs::chown(&dir, u.uid, u.gid);
+                }
+            }
+            let (y, mo, d, h, mi, s, _) = ulib::time::civil(ulib::time::now());
+            fs::join(
+                &dir,
+                &format!("Screenshot-{y:04}{mo:02}{d:02}-{h:02}{mi:02}{s:02}.ppm"),
+            )
+        } else {
+            String::from(path)
+        };
+        let stride = (self.fb.info.stride / 4) as usize;
+        let px = self.fb.pixels();
+        let mut out = format!("P6\n{} {}\n255\n", r.w, r.h).into_bytes();
+        out.reserve((r.w * r.h * 3) as usize);
+        for y in r.y..r.bottom() {
+            let row = y as usize * stride;
+            for x in r.x..r.right() {
+                let p = px[row + x as usize];
+                out.extend_from_slice(&[(p >> 16) as u8, (p >> 8) as u8, p as u8]);
+            }
+        }
+        fs::write(&path, &out).map_err(|e| format!("{path}: {e}"))?;
+        if let Some(u) = &user {
+            let _ = fs::chown(&path, u.uid, u.gid);
+        }
+        Ok(path)
+    }
+
+    /// Print Screen (Alt: the focused window).
+    fn screenshot_key(&mut self, window: bool) {
+        let (title, body) = match self.capture("", window) {
+            Ok(p) => (String::from("Screenshot saved"), p),
+            Err(e) => (String::from("No screenshot"), e),
+        };
+        self.notify(String::new(), title, body, 1, gui::notify::DEFAULT_MS);
     }
 
     /// A client changed the settings: apply them and tell every client.
@@ -1767,6 +2040,9 @@ impl Server {
     }
 
     fn on_wheel(&mut self, delta: i32) {
+        if self.lock.is_some() {
+            return;
+        }
         let delta = if self.natural_scroll { -delta } else { delta };
         self.flush_motion();
         if let Some((wid, Part::Content)) = self.hit(self.cx, self.cy) {
@@ -1823,7 +2099,11 @@ impl Server {
                 } else if value == 0 {
                     // Super alone (pressed and released) opens the menu.
                     let alone = core::mem::take(&mut self.meta_alone);
-                    if alone && self.menu.is_none() && self.switcher.is_none() {
+                    if alone
+                        && self.menu.is_none()
+                        && self.switcher.is_none()
+                        && self.lock.is_none()
+                    {
                         self.panel_hotkey(key::LEFTMETA);
                     }
                 }
@@ -1833,6 +2113,16 @@ impl Server {
         }
         if value == 1 && !modifier {
             self.meta_alone = false;
+        }
+        // The lock screen takes every key.
+        if self.lock.is_some() {
+            if value >= 1 && !modifier {
+                self.lock_key(code);
+            }
+            return;
+        }
+        if value == 1 && code == KEY_SYSRQ {
+            return self.screenshot_key(self.alt);
         }
         // Overlays take the keyboard while open.
         if let Some(h) = &mut self.hang {
@@ -1899,6 +2189,7 @@ impl Server {
             match code {
                 key::LEFT | key::RIGHT | key::UP | key::DOWN => return self.super_arrow(code),
                 KEY_D if value == 1 => return self.show_desktop(),
+                KEY_L if value == 1 => return self.lock_screen(),
                 _ => {}
             }
         }
@@ -2194,6 +2485,27 @@ impl Server {
                 self.send_list(ci, w);
             }
             Msg::ReloadConfig => self.reload_config(),
+            Msg::Notify {
+                app,
+                title,
+                body,
+                urgency,
+                timeout_ms,
+            } => self.notify(app, title, body, urgency, timeout_ms),
+            Msg::Lock => self.lock_screen(),
+            Msg::Logout => self.quit = true,
+            Msg::Capture { path, window } => {
+                let r = if self.may_capture(ci) {
+                    self.capture(&path, window)
+                } else {
+                    Err(String::from("permission denied"))
+                };
+                let m = match r {
+                    Ok(p) => Msg::CaptureDone { ok: true, text: p },
+                    Err(e) => Msg::CaptureDone { ok: false, text: e },
+                };
+                self.send(ci, &m);
+            }
             Msg::Minimize { wid } => self.minimize(wid),
             Msg::MoveWindow { id, x, y } => {
                 if let Some(w) = self.wins.iter().find(|x| x.client == ci && x.cid == id) {
@@ -2285,6 +2597,7 @@ impl Server {
         let screen = Rect::new(0, 0, self.sw, self.sh);
         let (sw, sh, stride) = (self.sw as u32, self.sh as u32, self.fb.info.stride / 4);
         let ws = self.ws;
+        let toast_rects = gui::notify::toast_rects(screen, &self.toasts);
         // Thumbnails for the switcher, made once per frame.
         let thumbs: Vec<(u32, Vec<u32>, u32, u32)> = match &self.switcher {
             Some(s) if rects.iter().any(|r| r.overlaps(&s.rect)) => s
@@ -2381,6 +2694,24 @@ impl Server {
                 }
                 if let Some(h) = &self.hang {
                     overlay::draw_prompt(&mut c, h.rect, &h.prompt, h.sel);
+                }
+                for (t, tr) in self.toasts.iter().zip(&toast_rects) {
+                    if tr.inset(-10).overlaps(&r) {
+                        gui::notify::draw_toast(&mut c, *tr, t, &self.deco);
+                    }
+                }
+                if let Some(l) = &self.lock {
+                    gui::notify::draw_lock(
+                        &mut c,
+                        screen,
+                        &self.session_user,
+                        &l.clock,
+                        l.typed.chars().count(),
+                        &l.msg,
+                    );
+                }
+                if self.blanked {
+                    c.fill_rect(screen, 0);
                 }
                 c.restore(saved);
                 flushes.push(r);
@@ -2590,6 +2921,17 @@ pub fn main() -> i32 {
         deco: Default::default(),
         left_handed: false,
         natural_scroll: false,
+        toasts: Vec::new(),
+        next_toast: 1,
+        quiet: false,
+        lock: None,
+        session_user: String::from(env::var("GUI_USER").unwrap_or("root")),
+        last_input: ulib::time::uptime_ms(),
+        blank_ms: 0,
+        lock_idle_ms: 0,
+        blanked: false,
+        quit: false,
+        look: Default::default(),
     };
     s.load_config();
     s.damage.add(Rect::new(0, 0, sw, sh));
@@ -2631,6 +2973,11 @@ pub fn main() -> i32 {
         }
         let _ = sys::poll(&mut set, 1000);
         gui::reap_children();
+        s.housekeeping();
+        if s.quit {
+            println!("wsd: session ended");
+            return 0;
+        }
         // New clients.
         if set[0].revents != 0 {
             while let Ok(sock) = listener.accept(true) {
@@ -2647,6 +2994,7 @@ pub fn main() -> i32 {
             if set[1 + di].revents == 0 {
                 continue;
             }
+            s.input_seen();
             for e in d.read_events().unwrap_or_default() {
                 match e.kind {
                     ev::EV_ABS => {
