@@ -463,6 +463,35 @@ Tests:
   - host (`cargo test -p ssh`): wire types, the cipher round trips, key formats and a key made by OpenSSH, fingerprints, `known_hosts` checks, and full in-memory sessions (key and password login, exec with exit status, window adjust, re-keying). Interop tests run the host's OpenSSH `ssh` against our server for every cipher, and our client against `sshd` when it is installed.
   - guest: scenario `20-ssh.txt` covers the service, `ssh-keygen`, password and key logins over loopback, stdin through `exec`, exit status, `-t`, refused root passwords, a changed host key and `script`. Its `@ssh` steps run the host's `ssh` through the forward with a test key that xtask serves at `/testkey.pub` (`?ssh CMD => TEXT`, `{{SSH_FWD}}`). The `ssh_keys` selftest case checks key generation, PEM round trips, signatures and fingerprints in the guest.
 
+## D1: threads
+
+- **Kernel model:** a process is a thread group. Each thread is a `Task` with its own pid (the thread id), kernel stack, registers, pending signals and signal mask. `tgid` is the leader's pid, which `getpid` returns.
+  - The address space, open files, file system context (cwd, root) and signal actions are `Arc<SpinLock<…>>` shared by the threads of a group; `fork` copies them for the child.
+  - `ThreadGroup` lists the running threads and holds the group exit status. The leader's `Task` stays in the task table as the process's identity until the parent reaps it, even when the leader thread exits first.
+- **`clone`:** `SIGCHLD` alone forks. A thread needs `CLONE_VM|FS|FILES|SIGHAND|THREAD` (other sharing combinations are refused), and may add `SYSVSEM`, `SETTLS` (sets `tp`), `PARENT_SETTID`, `CHILD_SETTID` and `CHILD_CLEARTID`. The thread starts on the given stack with `a0 = 0`. Threads are not children: they send no SIGCHLD and are not reaped with `wait4`.
+- **Exit:**
+  - `exit` ends one thread. With `CHILD_CLEARTID` (or `set_tid_address`) its tid word is zeroed and its futex woken, which is how `join` works.
+  - `exit_group`, and fatal signals, set the group status and SIGKILL the other threads.
+  - The last thread to go releases the shared resources, reparents the children, makes the leader a zombie and notifies the parent. A process's CPU time includes its finished threads.
+- **Signals:** a signal to a process goes to the first thread that does not block it; `tgkill`/`tkill` target one thread. Job-control stops apply to the receiving thread only.
+- **`execve`** in a multi-threaded process first kills the other threads (quietly, without ending the process) and waits for them, so the new program starts with one thread.
+- **Futexes** (`proc/futex.rs`): keyed by (address space, address). Waiters sleep on one queue and compare their futex's wake counter, so wake-ups can be spurious, which callers allow for anyway. `FUTEX_WAIT` takes a relative timeout (the tick re-checks timed waiters); `FUTEX_WAKE` returns how many waiters there were, at most the count asked for.
+- **/proc:** `/proc` lists processes only; `/proc/PID/task/` lists the threads; `status` has `Threads:` and `stat` ends with the thread count. `ps -L` prints a row per thread (LWP and NLWP columns, also `-o nlwp`), and `top` has a THR column.
+- **ulib:**
+  - `ulib::thread::spawn(f) -> JoinHandle` gives each thread an mmap'd stack with a guard page. A small assembly stub calls `clone` and runs the closure; `join` waits on the tid futex and frees the stack.
+  - `ulib::sync` has `Mutex` (the three-state futex mutex), `Condvar` (a futex sequence counter, with timeouts), `Once`, an unbounded mpsc `channel`, and the yielding `SpinLock` that now guards the heap allocator.
+  - Output from `print!` is one `write` per call, so lines from different threads do not interleave mid-line.
+- **Programs:**
+  - `sort --parallel=N` sorts N slices in threads and merges the runs stably, so the output equals a plain sort.
+  - `gzip -p N` compresses 128 KiB pieces in N threads. Each piece ends with an empty stored block (pigz-style), so the pieces join into one ordinary gzip stream.
+- **Debugging:** Ctrl-] on the console prints the task table (thread id, process id, state, user pc, and the kernel address each task is blocked at). The scenario runner sends it when a step times out.
+- **Tests:** the `threads` selftest case covers:
+  - 8 threads with a shared mutex counter, thread ids and `tp`;
+  - Condvar ping-pong and channel fan-in;
+  - `/proc` thread counts and futex timeouts;
+  - `exit` from a thread, a process signal reaching the one unblocked thread, and `execve` from a thread.
+  - Also: a ktest for futex keys, a textkit test for pieces that concatenate, and scenario `21-threads.txt` (`ps -L`, `sort --parallel` and `gzip -p` against the single-threaded output).
+
 ## Source map
 
 | Path | Purpose |
@@ -481,7 +510,8 @@ Tests:
 | `crates/buddy` | Buddy frame allocator |
 | `kernel/src/mm/` | Frames, heap, Sv32 page tables, MMIO window |
 | `kernel/src/ktest.rs` | In-kernel test runner |
-| `kernel/src/proc/` | Tasks, context switch, scheduler |
+| `kernel/src/proc/` | Tasks and thread groups, context switch, scheduler |
+| `kernel/src/proc/futex.rs`, `user/ulib/src/{thread,sync}.rs` | Futexes; user threads, mutexes, condition variables, channels |
 | `kernel/src/sync/{wait,mutex}.rs` | Wait queues, sleeping mutex |
 | `emu/core`, `emu/cli` | rux-emu emulator library and command-line front end |
 | `emu/core/src/{virtio_net,netgw}.rs` | Emulated network card and the NAT gateway |

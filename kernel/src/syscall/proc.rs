@@ -6,11 +6,69 @@ use crate::mm::{page_round_up, PAGE_SIZE};
 use crate::proc::{process, task};
 use abi::signal::{SigAction, NSIG, SIGKILL, SIGSTOP};
 
-pub fn clone(flags: usize) -> KResult<usize> {
-    if flags != abi::clone::SIGCHLD_ONLY {
+pub fn clone(flags: usize, stack: usize, ptid: usize, tls: usize, ctid: usize) -> KResult<usize> {
+    use abi::clone::*;
+    if flags == SIGCHLD_ONLY {
+        return process::fork().map(|p| p as usize);
+    }
+    let extra = CLONE_SYSVSEM
+        | CLONE_SETTLS
+        | CLONE_PARENT_SETTID
+        | CLONE_CHILD_SETTID
+        | CLONE_CHILD_CLEARTID;
+    if flags & THREAD_FLAGS != THREAD_FLAGS || flags & !(THREAD_FLAGS | extra) != 0 {
         return Err(Errno::EINVAL);
     }
-    process::fork().map(|p| p as usize)
+    let opt = |f: usize, v: usize| (flags & f != 0).then_some(v);
+    process::clone_thread(process::ThreadArgs {
+        stack,
+        tls: opt(CLONE_SETTLS, tls),
+        parent_tid: opt(CLONE_PARENT_SETTID, ptid),
+        child_tid: opt(CLONE_CHILD_SETTID, ctid),
+        clear_tid: opt(CLONE_CHILD_CLEARTID, ctid),
+    })
+    .map(|t| t as usize)
+}
+
+pub fn set_tid_address(addr: usize) -> KResult<usize> {
+    let t = sched::current();
+    t.clear_child_tid
+        .store(addr, core::sync::atomic::Ordering::Relaxed);
+    Ok(t.pid as usize)
+}
+
+pub fn futex(addr: usize, op: u32, val: u32, timeout: usize) -> KResult<usize> {
+    use abi::futex::*;
+    let t = sched::current();
+    match op & !(PRIVATE_FLAG | CLOCK_REALTIME) {
+        WAIT => {
+            let ns = if timeout != 0 {
+                let ts: abi::Timespec = read_user(timeout)?;
+                if ts.sec < 0 || !(0..1_000_000_000).contains(&ts.nsec) {
+                    return Err(Errno::EINVAL);
+                }
+                Some(ts.sec as u64 * 1_000_000_000 + ts.nsec as u64)
+            } else {
+                None
+            };
+            crate::proc::futex::wait(&t.mm, addr, val, ns)
+        }
+        WAKE => Ok(crate::proc::futex::wake(&t.mm, addr, val)),
+        _ => Err(Errno::ENOSYS),
+    }
+}
+
+/// `tgkill`/`tkill`: a signal to one thread (`tgid` 0 for any process).
+pub fn tgkill(tgid: u32, tid: u32, sig: u32) -> KResult<usize> {
+    if sig >= abi::signal::NSIG {
+        return Err(Errno::EINVAL);
+    }
+    let t = task::find(tid).ok_or(Errno::ESRCH)?;
+    if (tgid != 0 && t.tgid != tgid) || t.state() == task::State::Dead {
+        return Err(Errno::ESRCH);
+    }
+    crate::proc::signal::send(&t, sig);
+    Ok(0)
 }
 
 pub fn execve(path: usize, argv: usize, envp: usize) -> KResult<()> {
@@ -144,12 +202,15 @@ pub fn sigaction(sig: u32, act: usize, old: usize) -> KResult<usize> {
     };
     let t = sched::current();
     let prev = {
-        let mut s = t.signals.lock();
-        let prev = s.actions[sig as usize];
+        let mut acts = t.sigactions.lock();
+        let prev = acts[sig as usize];
         if let Some(a) = new {
-            s.actions[sig as usize] = a;
+            acts[sig as usize] = a;
             if a.handler == abi::signal::SIG_IGN {
-                s.pending &= !crate::proc::signal::bit(sig);
+                drop(acts);
+                for th in t.group.live() {
+                    th.signals.lock().pending &= !crate::proc::signal::bit(sig);
+                }
             }
         }
         prev

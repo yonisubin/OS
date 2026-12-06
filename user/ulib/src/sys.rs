@@ -225,6 +225,39 @@ pub fn exit(code: i32) -> ! {
     }
 }
 
+/// Ends the calling thread only (the process ends with its last thread).
+pub fn exit_thread(code: i32) -> ! {
+    loop {
+        let _ = sc!(nr::EXIT, code);
+    }
+}
+
+pub fn gettid() -> u32 {
+    sc!(nr::GETTID).unwrap_or(0) as u32
+}
+
+pub fn tgkill(tgid: u32, tid: u32, sig: u32) -> SysResult<()> {
+    sc!(nr::TGKILL, tgid, tid, sig).map(|_| ())
+}
+
+/// `FUTEX_WAIT` (private): sleeps while `*addr == val`, at most
+/// `timeout` when given. Spurious returns are possible.
+pub fn futex_wait(
+    addr: &core::sync::atomic::AtomicU32,
+    val: u32,
+    timeout: Option<&abi::Timespec>,
+) -> SysResult<()> {
+    let ts = timeout.map_or(0, |t| t as *const _ as usize);
+    let op = abi::futex::WAIT | abi::futex::PRIVATE_FLAG;
+    sc!(nr::FUTEX, addr.as_ptr() as usize, op, val, ts).map(|_| ())
+}
+
+/// `FUTEX_WAKE` (private): wakes up to `n` waiters on `addr`.
+pub fn futex_wake(addr: &core::sync::atomic::AtomicU32, n: u32) -> usize {
+    let op = abi::futex::WAKE | abi::futex::PRIVATE_FLAG;
+    sc!(nr::FUTEX, addr.as_ptr() as usize, op, n).unwrap_or(0)
+}
+
 pub fn getpid() -> u32 {
     sc!(nr::GETPID).unwrap_or(0) as u32
 }

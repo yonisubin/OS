@@ -1,6 +1,7 @@
 //! Tasks, scheduling and processes.
 
 pub mod exec;
+pub mod futex;
 pub mod process;
 pub mod sched;
 pub mod signal;
@@ -13,7 +14,7 @@ use alloc::string::String;
 use alloc::sync::Arc;
 use task::Task;
 
-pub use process::{exit, exit_with_status};
+pub use process::{exit, exit_thread, exit_with_status};
 pub use sched::{current, yield_now};
 
 type Thunk = Box<dyn FnOnce() + Send + 'static>;

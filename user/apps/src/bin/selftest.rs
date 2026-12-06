@@ -5,6 +5,8 @@
 #![no_std]
 #![no_main]
 
+extern crate alloc;
+
 use abi::signal::*;
 use core::sync::atomic::{AtomicU32, Ordering};
 use ulib::prelude::*;
@@ -753,6 +755,186 @@ fn ssh_keys() -> Result<(), String> {
     Ok(())
 }
 
+/// Runs `f` in a forked child and returns its raw wait status.
+fn in_child(f: fn() -> i32) -> Result<i32, String> {
+    match err(sys::fork(), "fork")? {
+        0 => process::exit(f()),
+        pid => err(process::wait(pid), "wait"),
+    }
+}
+
+static USR1_TID: AtomicU32 = AtomicU32::new(0);
+
+extern "C" fn note_usr1_thread(_: u32) {
+    USR1_TID.store(sys::gettid(), Ordering::SeqCst);
+}
+
+fn threads() -> Result<(), String> {
+    use alloc::sync::Arc;
+    use ulib::sync::{channel, Condvar, Mutex};
+    use ulib::thread;
+    // Shared counter under a mutex; results come back through join.
+    let counter = Arc::new(Mutex::new(0u32));
+    let mut handles = Vec::new();
+    for i in 0..8u32 {
+        let c = counter.clone();
+        handles.push(err(
+            thread::spawn(move || {
+                for n in 0..500 {
+                    *c.lock() += 1;
+                    if n % 100 == 0 {
+                        thread::yield_now();
+                    }
+                }
+                (i, sys::getpid(), sys::gettid(), thread::thread_pointer())
+            }),
+            "spawn",
+        )?);
+    }
+    let mut tids = Vec::new();
+    for (i, h) in handles.into_iter().enumerate() {
+        let (n, pid, tid, tp) = h.join().ok_or("no result")?;
+        check(n == i as u32, "join returns the thread's value")?;
+        check(pid == sys::getpid(), "threads share the process id")?;
+        check(
+            tid != pid && !tids.contains(&tid),
+            "threads have their own ids",
+        )?;
+        check(tp != 0, "thread pointer set (CLONE_SETTLS)")?;
+        tids.push(tid);
+    }
+    check(*counter.lock() == 4000, "mutex-protected counter")?;
+    check(thread::thread_pointer() == 0, "main thread pointer")?;
+
+    // Condition variable ping-pong.
+    let pair = Arc::new((Mutex::new(0u32), Condvar::new()));
+    let p2 = pair.clone();
+    let pong = err(
+        thread::spawn(move || {
+            let (m, cv) = &*p2;
+            for k in 0..50 {
+                let mut g = cv.wait_while(m.lock(), |v| *v != 2 * k + 1);
+                *g += 1;
+                cv.notify_all();
+            }
+        }),
+        "spawn",
+    )?;
+    {
+        let (m, cv) = &*pair;
+        for k in 0..50 {
+            let mut g = cv.wait_while(m.lock(), |v| *v != 2 * k);
+            *g += 1;
+            cv.notify_all();
+        }
+        let g = cv.wait_while(m.lock(), |v| *v != 100);
+        check(*g == 100, "condvar ping-pong")?;
+    }
+    pong.join();
+
+    // Channel fan-in from four producers; /proc counts the threads.
+    let (tx, rx) = channel::<u32>();
+    let gate = Arc::new(Mutex::new(()));
+    let held = gate.lock();
+    let mut producers = Vec::new();
+    for p in 0..4u32 {
+        let tx = tx.clone();
+        let g = gate.clone();
+        producers.push(err(
+            thread::spawn(move || {
+                drop(g.lock());
+                for v in 0..100 {
+                    let _ = tx.send(p * 1000 + v);
+                }
+            }),
+            "spawn",
+        )?);
+    }
+    drop(tx);
+    let status = err(fs::read_to_string("/proc/self/status"), "status")?;
+    check(
+        status.contains("Threads:\t5"),
+        "/proc/self/status counts 5 threads",
+    )?;
+    let tasks = err(fs::read_dir("/proc/self/task"), "task dir")?;
+    let n = tasks
+        .iter()
+        .filter(|e| e.name.parse::<u32>().is_ok())
+        .count();
+    check(n == 5, "/proc/self/task lists 5 threads")?;
+    drop(held);
+    let sum: u32 = rx.sum();
+    check(
+        sum == 4 * 4950 + 100 * (1000 + 2000 + 3000),
+        "channel fan-in",
+    )?;
+    for h in producers {
+        h.join();
+    }
+
+    // A futex wait times out.
+    let word = AtomicU32::new(1);
+    let ts = abi::Timespec {
+        sec: 0,
+        nsec: 30_000_000,
+    };
+    check(
+        sys::futex_wait(&word, 1, Some(&ts)) == Err(Errno(abi::errno::ETIMEDOUT)),
+        "futex timeout",
+    )?;
+    check(
+        sys::futex_wait(&word, 2, None) == Err(Errno(abi::errno::EAGAIN)),
+        "futex value mismatch",
+    )?;
+
+    // exit from any thread ends the whole process with its status.
+    let st = in_child(|| {
+        let _ = thread::spawn(|| process::exit(7));
+        loop {
+            thread::sleep_ms(1000);
+        }
+    })?;
+    check(process::status_code(st) == 7, "exit from a thread")?;
+
+    // A signal to the process goes to a thread that does not block it.
+    let st = in_child(|| {
+        let _ = sig::signal(SIGUSR1, Handler::Func(note_usr1_thread));
+        let _ = sig::block(sig::bit(SIGUSR1));
+        let h = thread::spawn(|| {
+            let _ = sig::unblock(sig::bit(SIGUSR1));
+            let me = sys::gettid();
+            let _ = sys::kill(sys::getpid() as i32, SIGUSR1);
+            for _ in 0..100 {
+                if USR1_TID.load(Ordering::SeqCst) == me {
+                    return 0;
+                }
+                thread::sleep_ms(10);
+            }
+            1
+        });
+        match h {
+            Ok(h) => h.join().unwrap_or(2),
+            Err(_) => 3,
+        }
+    })?;
+    check(
+        process::status_code(st) == 0,
+        "process signal reaches the unblocked thread",
+    )?;
+
+    // execve from a thread replaces the whole process.
+    let st = in_child(|| {
+        let _ = thread::spawn(|| {
+            process::exec("/bin/sh", &["sh", "-c", "exit 5"]);
+            process::exit(9)
+        });
+        loop {
+            thread::sleep_ms(1000);
+        }
+    })?;
+    check(process::status_code(st) == 5, "execve from a thread")
+}
+
 const TESTS: &[Test] = &[
     ("files", files),
     ("directories", directories),
@@ -767,6 +949,7 @@ const TESTS: &[Test] = &[
     ("signal_handlers", signal_handlers),
     ("segfault_kills_child", segfault_kills_child),
     ("memory_mapping", memory_mapping),
+    ("threads", threads),
     ("permissions", permissions),
     ("time_and_sleep", time_and_sleep),
     ("cryptography", cryptography),

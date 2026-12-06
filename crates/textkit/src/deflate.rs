@@ -487,6 +487,14 @@ fn rle_lengths(lens: &[u8]) -> Vec<(u8, u8)> {
 
 /// Compresses `data` as raw DEFLATE (one dynamic block, or stored blocks).
 pub fn deflate(data: &[u8], level: u32) -> Vec<u8> {
+    deflate_chunk(data, level, true)
+}
+
+/// Compresses one piece of a stream that is compressed in independent
+/// pieces (for example by several threads). A piece that is not `last`
+/// ends with an empty stored block, so it ends on a byte boundary and the
+/// pieces can simply be concatenated.
+pub fn deflate_chunk(data: &[u8], level: u32, last: bool) -> Vec<u8> {
     let toks = if level == 0 {
         Vec::new()
     } else {
@@ -536,7 +544,7 @@ pub fn deflate(data: &[u8], level: u32) -> Vec<u8> {
         let lc = codes(&ll);
         let dc = codes(&dl);
         let cc = codes(&cl);
-        bw.put(1, 1);
+        bw.put(last as u32, 1);
         bw.put(2, 2);
         bw.put((hlit - 257) as u32, 5);
         bw.put((hdist - 1) as u32, 5);
@@ -567,6 +575,12 @@ pub fn deflate(data: &[u8], level: u32) -> Vec<u8> {
             }
         }
         bw.put_code(lc[256], ll[256] as u32);
+        if !last {
+            // Empty stored block: BFINAL 0, type 00, align, LEN 0, NLEN ~0.
+            bw.put(0, 3);
+            bw.flush();
+            bw.out.extend_from_slice(&[0, 0, 0xff, 0xff]);
+        }
         bw.flush();
         // Use stored blocks if compression did not help.
         if bw.out.len() < data.len() + data.len() / 65535 * 5 + 5 {
@@ -581,7 +595,7 @@ pub fn deflate(data: &[u8], level: u32) -> Vec<u8> {
     };
     let n = chunks.len();
     for (k, c) in chunks.into_iter().enumerate() {
-        bw.out.push((k + 1 == n) as u8);
+        bw.out.push((last && k + 1 == n) as u8);
         bw.out.extend_from_slice(&(c.len() as u16).to_le_bytes());
         bw.out.extend_from_slice(&(!(c.len() as u16)).to_le_bytes());
         bw.out.extend_from_slice(c);
@@ -594,6 +608,12 @@ pub fn deflate(data: &[u8], level: u32) -> Vec<u8> {
 
 /// Wraps data in a gzip member. `name` is stored as the original file name.
 pub fn gzip(data: &[u8], level: u32, name: Option<&str>, mtime: u32) -> Vec<u8> {
+    gzip_member(&deflate(data, level), data, level, name, mtime)
+}
+
+/// A gzip member around already-compressed raw DEFLATE data `raw` of the
+/// original `data`.
+pub fn gzip_member(raw: &[u8], data: &[u8], level: u32, name: Option<&str>, mtime: u32) -> Vec<u8> {
     let mut out = vec![0x1f, 0x8b, 8, if name.is_some() { 8 } else { 0 }];
     out.extend_from_slice(&mtime.to_le_bytes());
     out.push(if level >= 9 { 2 } else { 0 });
@@ -602,7 +622,7 @@ pub fn gzip(data: &[u8], level: u32, name: Option<&str>, mtime: u32) -> Vec<u8> 
         out.extend_from_slice(n.as_bytes());
         out.push(0);
     }
-    out.extend_from_slice(&deflate(data, level));
+    out.extend_from_slice(raw);
     out.extend_from_slice(&crate::hash::crc32(data).to_le_bytes());
     out.extend_from_slice(&(data.len() as u32).to_le_bytes());
     out
@@ -694,6 +714,40 @@ mod tests {
         roundtrip(&zeros);
         assert!(deflate(&zeros, 6).len() < 2000);
         assert!(deflate(&text, 6).len() < text.len() / 3);
+    }
+
+    #[test]
+    fn independent_chunks_concatenate() {
+        let text: Vec<u8> = (0..30000u32)
+            .flat_map(|i| alloc::format!("row {} {}\n", i, i % 13).into_bytes())
+            .collect();
+        let mut x = 7u32;
+        let noise: Vec<u8> = (0..50000)
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 17;
+                x ^= x << 5;
+                x as u8
+            })
+            .collect();
+        for data in [&text[..], &noise[..], b"", b"z"] {
+            for level in [0, 1, 6] {
+                let pieces: Vec<&[u8]> = if data.is_empty() {
+                    vec![data]
+                } else {
+                    data.chunks(40000).collect()
+                };
+                let mut raw = Vec::new();
+                for (i, p) in pieces.iter().enumerate() {
+                    raw.extend(deflate_chunk(p, level, i + 1 == pieces.len()));
+                }
+                let (d, used) = inflate(&raw).unwrap();
+                assert_eq!(d, data, "level {level}");
+                assert_eq!(used, raw.len());
+                let g = gzip_member(&raw, data, level, None, 0);
+                assert_eq!(gunzip(&g).unwrap(), data);
+            }
+        }
     }
 
     #[test]

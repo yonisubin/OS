@@ -141,7 +141,7 @@ pub fn main() -> i32 {
             total - free
         ));
         s.push_str(&format!("{msg}\n"));
-        let head = "  PID USER     NI  RES S  %CPU %MEM     TIME COMMAND";
+        let head = "  PID USER     NI  RES THR S  %CPU %MEM     TIME COMMAND";
         if batch {
             s.push_str(head);
         } else {
@@ -164,10 +164,11 @@ pub fn main() -> i32 {
                 .take(8)
                 .collect();
             let line = format!(
-                "{:>5} {user:<8} {:>3} {:>4} {} {:>5} {:>2}.{} {:>8} {}",
+                "{:>5} {user:<8} {:>3} {:>4} {:>3} {} {:>5} {:>2}.{} {:>8} {}",
                 p.pid,
                 p.nice,
                 p.rss_pages * 4,
+                p.threads,
                 p.state,
                 cpu.min(100),
                 mem / 10,

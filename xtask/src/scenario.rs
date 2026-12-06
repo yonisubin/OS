@@ -121,6 +121,10 @@ impl Console {
         // Show what the guest is doing: interrupt the stuck command and
         // list the processes (best effort; the guest may be wedged).
         if !self.text().contains("KERNEL PANIC") {
+            // Ctrl-] makes the kernel print its task table.
+            let _ = self.stdin.write_all(&[0x1d]);
+            let _ = self.stdin.flush();
+            thread::sleep(Duration::from_millis(500));
             let _ = self.stdin.write_all(&[3]);
             let _ = self.stdin.flush();
             thread::sleep(Duration::from_secs(1));

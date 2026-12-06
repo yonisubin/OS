@@ -130,10 +130,20 @@ pub fn exec(path: &str, argv: &[String], envp: &[String]) -> KResult<()> {
     let (aspace, entry, sp) = load(&data, argv, envp)?;
     drop(data);
 
+    // The new program starts with one thread.
+    super::process::kill_other_threads();
     let task = sched::current();
+    task.clear_child_tid
+        .store(0, core::sync::atomic::Ordering::Relaxed);
     let name = path.rsplit('/').next().unwrap_or(path);
     *task.name.lock() = String::from(name);
     *task.cmdline.lock() = argv.join("\0");
+    if !task.is_leader() {
+        // /proc shows the process through its leader.
+        let leader = task.leader();
+        *leader.name.lock() = String::from(name);
+        *leader.cmdline.lock() = argv.join("\0");
+    }
     let old = {
         let mut mm = task.mm.lock();
         let old = mm.replace(aspace);
@@ -152,7 +162,7 @@ pub fn exec(path: &str, argv: &[String], envp: &[String]) -> KResult<()> {
             i.egid = st.gid;
         }
     }
-    task.signals.lock().reset_on_exec();
+    super::signal::reset_on_exec(&mut task.sigactions.lock());
 
     let tf = TrapFrame {
         sepc: entry,

@@ -41,14 +41,18 @@ Calling convention: `ecall` from U-mode, number in `a7`, arguments in `a0`–`a5
 | 80 | fstat | implemented |
 | 81 | sync | implemented |
 | 88 | utimensat | implemented |
-| 93 | exit | implemented |
-| 94 | exit_group | implemented |
+| 93 | exit | implemented (ends the calling thread) |
+| 94 | exit_group | implemented (ends every thread) |
+| 96 | set_tid_address | implemented |
+| 98 | futex | implemented (WAIT with timeout, WAKE; private and shared alike) |
 | 101 | nanosleep | implemented |
 | 112 | clock_settime | implemented |
 | 113 | clock_gettime | implemented |
 | 116 | syslog | implemented |
 | 124 | sched_yield | implemented |
 | 129 | kill | implemented |
+| 130 | tkill | implemented |
+| 131 | tgkill | implemented |
 | 134 | rt_sigaction | implemented |
 | 135 | rt_sigprocmask | implemented |
 | 139 | rt_sigreturn | implemented |
@@ -69,12 +73,13 @@ Calling convention: `ecall` from U-mode, number in `a7`, arguments in `a0`–`a5
 | 165 | getrusage | implemented |
 | 166 | umask | implemented |
 | 169 | gettimeofday | implemented |
-| 172 | getpid | implemented |
+| 172 | getpid | implemented (the thread group id) |
 | 173 | getppid | implemented |
 | 174 | getuid | implemented |
 | 175 | geteuid | implemented |
 | 176 | getgid | implemented |
 | 177 | getegid | implemented |
+| 178 | gettid | implemented |
 | 179 | sysinfo | implemented |
 | 198 | socket | implemented |
 | 199 | socketpair | implemented |
@@ -93,7 +98,7 @@ Calling convention: `ecall` from U-mode, number in `a7`, arguments in `a0`–`a5
 | 212 | recvmsg | implemented |
 | 214 | brk | implemented |
 | 215 | munmap | implemented |
-| 220 | clone | implemented |
+| 220 | clone | implemented: fork (`SIGCHLD`) or a thread (`CLONE_VM\|FS\|FILES\|SIGHAND\|THREAD`, plus `SYSVSEM`, `SETTLS`, `PARENT_SETTID`, `CHILD_SETTID`, `CHILD_CLEARTID`) |
 | 221 | execve | implemented |
 | 222 | mmap | implemented |
 | 226 | mprotect | implemented |

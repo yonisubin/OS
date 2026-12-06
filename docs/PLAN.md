@@ -303,7 +303,8 @@ Phase 3 (services, then security, developer platform, kernel maturity):
 | T1 cryptography (`crates/crypto`), ChaCha20 kernel random generator | Done |
 | T2 TLS 1.3 client (`crates/tls`), HTTPS in wget/curl, `tlsinfo` | Done |
 | T3 SSH (`crates/ssh`, `sshd`, `ssh`, `ssh-keygen`, `script`) | Done |
-| D1–D5 threads, shared mmap, C toolchain, rxc self-host, pkg | Planned |
+| D1 threads (`clone` threads, futex, `ulib::thread`/`ulib::sync`, `sort --parallel`, `gzip -p`) | Done |
+| D2–D5 shared file mappings, C toolchain, rxc self-host, pkg | Planned |
 | K1–K3 SMP, demand paging and swap, ptrace/debugger | Planned |
 
 Graphical desktop (see [GUI_PLAN.md](GUI_PLAN.md) and [GUI.md](GUI.md)):

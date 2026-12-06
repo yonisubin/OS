@@ -1,0 +1,18 @@
+# Threads (D1): thread counts in ps and /proc, and the threaded tools
+# giving the same results as the single-threaded ones.
+> threadtest -n 3 | sort | head -1
+< thread 0 (tid
+> threadtest -n 3 -s 3 & sleep 1; ps -L -o comm,nlwp | awk '$1=="threadtest"{n++; t=$2} END{print n, t}'
+< 4 4
+> awk '/^Threads/{print "thr", $2}' /proc/$!/status; ls /proc/$!/task | wc -l
+< thr 4
+< 4
+> wait; echo waited
+< waited
+> seq 1 5000 | shuf > /tmp/n.txt; sort -n /tmp/n.txt > /tmp/a; sort -n --parallel=4 /tmp/n.txt > /tmp/b; cmp /tmp/a /tmp/b && echo sorted-same
+< sorted-same
+> sort -t: -k3,3n /etc/passwd > /tmp/p1; sort --parallel=3 -t: -k3,3n /etc/passwd > /tmp/p2; cmp /tmp/p1 /tmp/p2 && echo keys-same
+< keys-same
+> seq 1 60000 > /tmp/g; gzip -p 4 -c /tmp/g > /tmp/g.gz; gunzip -c /tmp/g.gz > /tmp/g2; cmp /tmp/g /tmp/g2 && gzip -t /tmp/g.gz && echo gz-ok
+< gz-ok
+> rm -f /tmp/n.txt /tmp/a /tmp/b /tmp/p1 /tmp/p2 /tmp/g /tmp/g.gz /tmp/g2

@@ -20,8 +20,10 @@ pub mod process;
 pub mod rand;
 pub mod shm;
 pub mod signal;
+pub mod sync;
 pub mod sys;
 pub mod term;
+pub mod thread;
 pub mod time;
 
 pub use sys::{Errno, SysResult};

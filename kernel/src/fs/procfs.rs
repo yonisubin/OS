@@ -133,7 +133,7 @@ impl Inode for ProcRoot {
             ino: 10,
             kind: abi::dt::DIR,
         });
-        let mut pids: Vec<Pid> = task::all().iter().map(|t| t.pid).collect();
+        let mut pids: Vec<Pid> = task::processes().iter().map(|t| t.pid).collect();
         pids.sort_unstable();
         for p in pids {
             v.push(DirEntry {
@@ -211,7 +211,7 @@ impl Inode for NetDir {
 
 struct PidDir(Pid);
 
-const PID_FILES: &[&str] = &["cmdline", "cwd", "fd", "stat", "status", "cwd_path"];
+const PID_FILES: &[&str] = &["cmdline", "cwd", "fd", "stat", "status", "cwd_path", "task"];
 
 impl Inode for PidDir {
     fn stat(&self) -> abi::Stat {
@@ -224,6 +224,7 @@ impl Inode for PidDir {
         }
         match name {
             "fd" => return Ok(Arc::new(FdDir(self.0))),
+            "task" => return Ok(Arc::new(TaskDir(self.0))),
             "cwd" => {
                 let t = task::find(self.0).ok_or(Errno::ENOENT)?;
                 let cwd = t.fs.lock().cwd.clone();
@@ -244,10 +245,48 @@ impl Inode for PidDir {
                 name: String::from(*n),
                 ino: 0x20000 + self.0 * 8 + i as u32,
                 kind: match *n {
-                    "fd" => abi::dt::DIR,
+                    "fd" | "task" => abi::dt::DIR,
                     "cwd" => abi::dt::LNK,
                     _ => abi::dt::REG,
                 },
+            })
+            .collect())
+    }
+
+    fn fs_id(&self) -> usize {
+        FS_ID
+    }
+
+    inode_any!();
+}
+
+/// `/proc/PID/task`: one directory per thread.
+struct TaskDir(Pid);
+
+impl Inode for TaskDir {
+    fn stat(&self) -> abi::Stat {
+        dir_stat(0x40000 + self.0)
+    }
+
+    fn lookup(&self, name: &str) -> KResult<Arc<dyn Inode>> {
+        let tid: Pid = name.parse().map_err(|_| Errno::ENOENT)?;
+        let t = task::find(tid).ok_or(Errno::ENOENT)?;
+        if t.tgid != self.0 {
+            return Err(Errno::ENOENT);
+        }
+        Ok(Arc::new(PidDir(tid)))
+    }
+
+    fn readdir(&self) -> KResult<Vec<DirEntry>> {
+        let t = task::find(self.0).ok_or(Errno::ENOENT)?;
+        let mut tids: Vec<Pid> = t.group.live().iter().map(|t| t.pid).collect();
+        tids.sort_unstable();
+        Ok(tids
+            .into_iter()
+            .map(|tid| DirEntry {
+                name: format!("{tid}"),
+                ino: 0x10000 + tid,
+                kind: abi::dt::DIR,
             })
             .collect())
     }
@@ -275,6 +314,7 @@ fn state_char(s: State) -> char {
         State::Sleeping => 'S',
         State::Stopped => 'T',
         State::Zombie => 'Z',
+        State::Dead => 'X',
     }
 }
 
@@ -288,16 +328,29 @@ impl ProcFile {
                 let name = t.name();
                 let ppid = t.ppid();
                 let i = t.inner.lock();
-                let (st, pgid, sid, ut, stt, uid, nice) =
+                let (mut st, pgid, sid, mut ut, mut stt, uid, nice) =
                     (i.state, i.pgid, i.sid, i.utime, i.stime, i.uid, i.nice);
                 let (gid, euid, egid) = (i.gid, i.euid, i.egid);
                 drop(i);
+                // A process: the times of all its threads, and the state of
+                // a running one when the leader thread has exited.
+                let threads = t.nr_threads().max(1);
+                if t.is_leader() {
+                    for th in t.group.live().iter().filter(|th| th.pid != t.pid) {
+                        let ti = th.inner.lock();
+                        ut += ti.utime;
+                        stt += ti.stime;
+                        if st == State::Dead {
+                            st = ti.state;
+                        }
+                    }
+                }
                 let rss = t.mm.lock().as_mut().map_or(0, |m| m.resident_pages());
                 Ok(match n.as_str() {
                     // Rux32 layout: pid (comm) state ppid pgid sid utime stime
-                    // nice start_tick rss_pages uid
+                    // nice start_tick rss_pages uid threads
                     "stat" => format!(
-                        "{pid} ({name}) {} {ppid} {pgid} {sid} {ut} {stt} {nice} {} {rss} {uid}\n",
+                        "{pid} ({name}) {} {ppid} {pgid} {sid} {ut} {stt} {nice} {} {rss} {uid} {threads}\n",
                         state_char(st),
                         t.start_tick
                     ),
@@ -320,7 +373,7 @@ impl ProcFile {
                         format!(
                             "Name:\t{name}\nState:\t{}\nPid:\t{pid}\nPPid:\t{ppid}\n\
                              Uid:\t{uid}\t{euid}\nGid:\t{gid}\t{egid}\nGroups:\t{}\n\
-                             VmRSS:\t{mem} kB\nThreads:\t1\n",
+                             VmRSS:\t{mem} kB\nThreads:\t{threads}\n",
                             state_char(st),
                             groups.join(" ")
                         )

@@ -44,6 +44,24 @@ impl<T: ?Sized> SpinLock<T> {
         }
     }
 
+    /// Takes the lock only if it is free.
+    pub fn try_lock(&self) -> Option<SpinLockGuard<'_, T>> {
+        let irq_enabled = arch::disable_interrupts();
+        if self
+            .locked
+            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .is_ok()
+        {
+            Some(SpinLockGuard {
+                lock: self,
+                irq_enabled,
+            })
+        } else {
+            arch::restore_interrupts(irq_enabled);
+            None
+        }
+    }
+
     /// Forcibly releases the lock (used by the panic path only).
     ///
     /// # Safety

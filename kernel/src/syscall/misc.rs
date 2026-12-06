@@ -96,7 +96,7 @@ pub fn sysinfo(buf: usize) -> KResult<usize> {
         uptime: (timer::uptime_ns() / 1_000_000_000) as u32,
         totalram: (crate::mm::frame::total_frames() * crate::mm::PAGE_SIZE) as u32,
         freeram: (crate::mm::frame::free_frames() * crate::mm::PAGE_SIZE) as u32,
-        procs: crate::proc::task::all().len() as u32,
+        procs: crate::proc::task::processes().len() as u32,
         mem_unit: 1,
     };
     write_user(buf, &info)?;
