@@ -11,7 +11,7 @@ The design and milestones (G1–G7) are in [GUI_PLAN.md](GUI_PLAN.md); what come
 ## Using it
 
 - **Starting:** `init` starts the window server `wsd` when `/dev/fb0` exists. The boot argument `init.gui=0` turns this off. You can also run `wsd &` by hand from the console shell.
-- **Desktop:** double-click an icon to start an application, or use the **Rux32** menu in the panel. The panel lists the open windows of the current workspace: click one to focus it, or click the focused one to minimize it. The workspace pager and the clock are on the right.
+- **Desktop:** double-click an icon to start an application, or use the **Rux32** menu in the panel. Files and folders in `~/Desktop` appear on the desktop after the applications and open with their default application. The desktop creates `~/Desktop`, `~/Documents`, `~/Downloads` and `~/Pictures` if they are missing. The panel lists the open windows of the current workspace: click one to focus it, or click the focused one to minimize it. The workspace pager and the clock are on the right.
 - **Windows:**
   - Drag the title bar to move a window, or Alt+drag anywhere in it. Double-click the title, or press the square button, to maximize.
   - Drag any edge or corner to resize; the window redraws as you drag.
@@ -31,6 +31,16 @@ The design and milestones (G1–G7) are in [GUI_PLAN.md](GUI_PLAN.md); what come
   - The clipboard keeps its contents when the program that copied them exits.
   - From the shell: `echo hi | clip` copies, `clip -o` prints the clipboard, and `-p` uses the primary selection instead.
 - **Drag and drop:** drag files from Files onto Image Viewer or Text Editor to open them, onto a terminal to type their paths, onto text fields to insert the paths, or onto another Files window to copy them there. Esc cancels a drag.
+- **Files:**
+  - Files shows folders as icons (with picture thumbnails, cached in `~/.cache/thumbs`) or as a detailed list (Ctrl+1, Ctrl+2). It has back, forward and up, an editable path (Ctrl+L), search by name in the folder and below it (Ctrl+F), and places on the left.
+  - Select with Ctrl/Shift-click, a rubber band or Ctrl+A. Ctrl+C, Ctrl+X and Ctrl+V copy, cut and paste through the desktop clipboard. When a name is taken it asks whether to replace, skip or keep both; a copy into the same folder gets a numbered name ("a (2).txt").
+  - F2 renames, Ctrl+Shift+N makes a folder. Delete moves to the Trash (`~/.local/share/Trash`, the freedesktop.org layout) and Shift+Delete deletes for good. In the Trash, Restore puts items back where they were.
+  - Right-click for the context menu, including **Open With** and **Open Terminal Here**. Alt+Enter shows properties: size, owner, dates, and permission checkboxes.
+- **Opening files:** each application's `/usr/share/applications/*.app` file names the types it opens (`Types=.txt text/plain …`). `open FILE` uses the default application, `open -a APP FILE` a given one, `open -l FILE` lists the candidates, and `open -d TYPE APP` sets the default (kept in `~/.config/rux/defaults`).
+- **File dialogs:** Text Editor and Image Viewer open and save through the file chooser (Ctrl+O): places, a **Recent** list (`~/.local/share/recent`), a filter by type, and a check before replacing a file.
+- **Settings:** the **Settings** application changes the theme (light, dark, high contrast), accent colour, control size, desktop background (colour gradients or a picture), desktop icons, clock format, double-click speed, left-handed buttons and natural scrolling, and sets default applications. It also shows the network interfaces, manages user accounts (as root) and shows system information. Changes apply at once to every window and the window decorations.
+  - Settings are INI files: system defaults in `/etc/xdg-rux/desktop.conf`, each user's choices in `~/.config/rux/desktop.conf`.
+  - From the shell: `settings -s appearance theme dark`, `settings -u appearance theme` (back to the default), `settings -g clock 24h`. Quote colours (`'#16a34a'`), since `#` starts a shell comment.
 - **Terminals** log in as the boot's autologin user (`cargo xtask run` and the tests use `root`, the browser uses `user`). Without autologin, they show a login prompt.
 - **Browser:** the page switches to the **Screen** view when the desktop starts. The **Terminal** button switches back to the serial console. On phones:
   - tap to click, drag to drag, and long-press to right-click;
@@ -41,12 +51,14 @@ The design and milestones (G1–G7) are in [GUI_PLAN.md](GUI_PLAN.md); what come
 | Program | What it does |
 |---|---|
 | `term` | Terminal emulator (VT100/xterm subset: colours, scroll regions, alternate screen). Scroll back with the wheel or Shift+PageUp/PageDown. Mouse selection, Ctrl+Shift+C/V, middle-click paste, dropped files become quoted paths. `term prog args` runs a program instead of a shell. |
-| `files` | File manager. Double-click opens folders, shows images in `imgview`, edits text in `textpad` and runs programs in `term`. Backspace goes up a folder. Drag files out; files dropped on it are copied into the folder. |
+| `files` | File manager: icon and list views, thumbnails, places, history, search, copy/cut/paste with conflict prompts, rename, Trash, properties with permissions, Open With, drag and drop (see **Files** above). `files DIR` starts in a folder. |
+| `open` | Opens files with their default application: `open FILE...`, `open -a APP FILE`, `open -l FILE`, `open -d TYPE APP`. |
 | `textpad` | Text editor with line numbers, auto-indent, mouse selection, undo/redo and the clipboard. Ctrl+N, Ctrl+O, Ctrl+S; asks before discarding changes. |
 | `clip` | The clipboard from the shell: `clip` copies standard input, `clip -o` prints. |
 | `wmctl` | The window manager from the shell: `wmctl` lists windows (id, workspace, geometry, state, title); `wmctl ws N`, `wmctl move ID N` and `wmctl activate ID`. |
+| `settings` | Desktop settings (see **Settings** above). `settings PAGE` opens a page; `-s`, `-u` and `-g` change and read settings from the shell. |
 | `sysmon` | CPU and memory graphs, load average and the process list (from `/proc`). **End process** sends SIGTERM. |
-| `imgview` | Shows PPM, PGM and BMP images scaled to fit. Try `/usr/share/images/hills.ppm`. |
+| `imgview` | Shows PPM, PGM and BMP images scaled to fit; Ctrl+O opens another. Try `/usr/share/images/hills.ppm`. |
 | `life` | Conway's Game of Life. Click cells to toggle them. Space pauses, N steps, R randomizes, C clears. |
 | `about` | System information. |
 | `gallery` | Widget gallery: every control of the `ui` toolkit, menus, tabs, lists, a table, a text editor and modal dialogs (Ctrl+D). |
@@ -145,6 +157,8 @@ The block device is slot 0 and the network card slot 1. QEMU fills virtio slots 
 
 **Version 4** (G10) added workspaces: `WindowInfo` carries the workspace and the window's geometry; panels get `Workspace{current,count}`; any client may send `SetWorkspace{ws,wid}` (switch, or move window `wid`) and `ListWindows` (one `WindowList` and `Workspace` in reply, used by `wmctl`). A second diagonal resize pointer was added.
 
+**Version 5** (G12) added settings: a client that saved new settings sends `ReloadConfig`; the server re-reads them (decoration colours, left-handed buttons, natural scrolling) and sends `ConfigChanged` to every client, so windows re-theme themselves.
+
 **Window flags:**
 - `DECORATED`: server-drawn title bar and border.
 - `RESIZABLE`.
@@ -182,11 +196,17 @@ Pointer coordinates are relative to the window's content area. Key events carry 
   - **Widgets:** Label, Button (primary, flat, icon, toggle), CheckBox, RadioGroup, Switch, Slider, SpinBox, ProgressBar, ComboBox, TextField (placeholder, password), TextArea (line numbers, highlighting), ListView, TreeView, TableView (sortable), Tabs, MenuBar, context menus, toolbars, StatusBar, Separator, GroupBox, ImageView, DrawArea.
   - **Text editing** (`ui::text::TextBuf`, shared by TextField and TextArea): selection with the mouse, Shift+arrows, words and lines; undo and redo; Ctrl+arrows; Home/End; insert and overwrite.
   - **Clipboard and drag and drop:** text widgets emit `Copy`, `PasteRequest`, `Selection` (primary) and `PastePrimary`, which `UiWindow` turns into protocol requests. They also insert dropped text and file paths. Lists with `draggable` emit `DragStart`. Data dropped elsewhere arrives as `Action::Dropped`.
+  - **Icon view** (`ui::IconView`): a grid of icons with rubber-band and Ctrl/Shift selection, used by Files.
+  - **Settings:** `ui::config` parses and writes INI files (`Ini`, with merging of defaults and user values) and turns the desktop settings into an `Appearance`: a `Theme` (with `with_accent` and `with_density`), background, clock format and pointer options.
+  - **Helpers:** `ui::wm` (window-management geometry for wsd) and `ui::files` (extensions, sizes, numbered copy names, text sniffing, `key=value` files).
   - **Themes:** light, dark and high contrast (`ui::Theme`).
 - **`gui`:**
   - `Display` (connection, event waiting with extra descriptors), `Window` (shared-memory pixels, `present`, `resize`, cursor, size limits, icon);
   - `UiWindow` (`gui::uiwin`): a window showing a `ui` tree. It converts server events, follows resizes and paces frames;
-  - `gui::dialogs`: modal message and input dialogs;
+  - `gui::dialogs`: modal message and input dialogs; `gui::filechooser`: open, save and folder dialogs;
+  - `gui::config`: loading and saving settings files and announcing changes; `UiWindow` applies the theme and double-click time and follows `ConfigChanged`. `gui::deco` derives the window decoration colours from the theme;
+  - `gui::run_capture` (run a program and collect its output) and `gui::system_info`;
+  - `gui::apps` (applications from `/usr/share/applications`), `gui::assoc` (file types, default applications, recent files) and `gui::fileops` (recursive copy, move and delete, the Trash);
   - older hand-drawn widgets (`Button`, `TextField`, `ListView`, `Menu`), used by the apps not yet ported;
   - the theme, the application list and its icons.
 - **`vt`:** the terminal model used by `term`, tested on the host.
@@ -221,5 +241,8 @@ Pointer coordinates are relative to the window's content area. Key events carry 
   - starts the widget gallery, types into a text field and answers a modal dialog from the keyboard;
   - copies the field's text with Ctrl+A, Ctrl+C and reads it back with `clip -o`;
   - snaps the gallery with Super+Left, switches to workspace 2 and back with Ctrl+Alt+arrows and restores it with Super+Down, checking each with `wmctl`;
-  - checks the final screenshot for the panel, a terminal and the About window.
+  - asks `open -l` for a text file's default application;
+  - in Files, selects all, copies and pastes into the same folder (checking the numbered copy) and moves both files to the Trash with Delete;
+  - opens Settings and closes it with Alt+F4, then sets a green accent with `settings -s`;
+  - checks the final screenshot for the panel, a terminal, the About window and title bars in the new accent colour.
 - **The browser test** (`cargo xtask web test`) checks that the page switches to the desktop, and that the Screen and Terminal views both work.

@@ -1,6 +1,8 @@
 //! imgview: shows PPM, PGM and BMP images, scaled to fit the window.
 //!
 //!   imgview [file]   (without a file: a generated test picture)
+//!
+//! Ctrl+O opens another picture through the file chooser.
 #![no_std]
 #![no_main]
 
@@ -43,6 +45,9 @@ const ZOOM_IN: u32 = 3;
 const ZOOM_OUT: u32 = 4;
 const IMAGE: u32 = 10;
 const STATUS: u32 = 11;
+const OPEN: u32 = 5;
+/// The O key (Ctrl+O opens a file).
+const KEY_O: u16 = 24;
 
 const STEPS: [u32; 9] = [10, 25, 50, 75, 100, 150, 200, 300, 400];
 
@@ -76,6 +81,27 @@ fn update_status(ui: &mut Ui, label: &str, w: u32, h: u32) {
     }
 }
 
+/// Loads `p` into the window, or puts the error in the status line.
+fn show_file(win: &mut UiWindow, p: &str, label: &mut String, iw: &mut u32, ih: &mut u32) {
+    match fs::read(p)
+        .map_err(|e| format!("{e}"))
+        .and_then(|b| gfx::image::decode(&b))
+    {
+        Ok(img) => {
+            (*iw, *ih) = (img.width, img.height);
+            *label = String::from(fs::basename(p));
+            win.win.set_title(&format!("{label} — Image Viewer"));
+            if let Some(v) = win.ui.get_mut::<ImageView>(IMAGE) {
+                v.image = Some(img);
+                v.zoom = None;
+            }
+            gui::assoc::add_recent(p);
+        }
+        Err(e) => *label = format!("{p}: {e}"),
+    }
+    update_status(&mut win.ui, label, *iw, *ih);
+}
+
 #[no_mangle]
 pub fn main() -> i32 {
     let Ok(mut d) = Display::connect() else {
@@ -102,6 +128,7 @@ pub fn main() -> i32 {
     view.background = Some(rgb(0x2a, 0x2f, 0x37));
     let root = column([
         anon(toolbar(vec![
+            node(OPEN, Button::new("Open…").flat().command(OPEN)).tip("Open a picture (Ctrl+O)"),
             node(FIT, Button::new("Fit").flat().command(FIT)).tip("Fit to window (F)"),
             node(ACTUAL, Button::new("100%").flat().command(ACTUAL)).tip("Actual size (1)"),
             node(ZOOM_OUT, Button::new("−").flat().command(ZOOM_OUT)).tip("Zoom out (-)"),
@@ -112,6 +139,7 @@ pub fn main() -> i32 {
     ]);
     let mut ui = Ui::new(anon(root));
     ui.add_shortcut(33, 0, FIT); // F
+    ui.add_shortcut(KEY_O, ui::mods::CTRL, OPEN);
     ui.add_shortcut(key::N1, 0, ACTUAL);
     ui.add_shortcut(key::EQUAL, 0, ZOOM_IN);
     ui.add_shortcut(key::EQUAL, ui::mods::SHIFT, ZOOM_IN);
@@ -164,29 +192,30 @@ pub fn main() -> i32 {
         }
         for a in win.take_actions() {
             let cmd = match a {
-                Action::Clicked(c) | Action::Command(c) => c,
                 Action::Dropped(_, m, data) if m == gui::mime::URI_LIST => {
                     // Show the first dropped file.
                     let paths = wsproto::parse_uri_list(&String::from_utf8_lossy(&data));
                     let Some(p) = paths.first() else { continue };
-                    match fs::read(p)
-                        .map_err(|e| format!("{e}"))
-                        .and_then(|b| gfx::image::decode(&b))
-                    {
-                        Ok(img) => {
-                            (iw, ih) = (img.width, img.height);
-                            label = String::from(fs::basename(p));
-                            win.win.set_title(&format!("{label} — Image Viewer"));
-                            if let Some(v) = win.ui.get_mut::<ImageView>(IMAGE) {
-                                v.image = Some(img);
-                                v.zoom = None;
-                            }
-                        }
-                        Err(e) => label = format!("{p}: {e}"),
-                    }
-                    update_status(&mut win.ui, &label, iw, ih);
+                    show_file(&mut win, p, &mut label, &mut iw, &mut ih);
                     continue;
                 }
+                Action::Clicked(OPEN) | Action::Command(OPEN) => {
+                    let start = path
+                        .as_deref()
+                        .map(String::from)
+                        .unwrap_or_else(|| String::from(env::var("HOME").unwrap_or("/")));
+                    if let Some(p) = gui::filechooser::open_file(
+                        &mut d,
+                        &mut win,
+                        "Open Picture",
+                        &start,
+                        &[("Pictures", &["ppm", "pgm", "bmp", "png"])],
+                    ) {
+                        show_file(&mut win, &p, &mut label, &mut iw, &mut ih);
+                    }
+                    continue;
+                }
+                Action::Clicked(c) | Action::Command(c) => c,
                 _ => continue,
             };
             let area = win.ui.node(IMAGE).map_or(Rect::new(0, 0, 1, 1), |n| n.rect);

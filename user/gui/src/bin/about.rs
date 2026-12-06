@@ -13,36 +13,7 @@ use ulib::prelude::*;
 const CLOSE: u32 = 1;
 
 fn info() -> Vec<(&'static str, String)> {
-    let mut v = Vec::new();
-    if let Ok(u) = sys::uname() {
-        let s = |b: &[u8]| {
-            String::from_utf8_lossy(&b[..b.iter().position(|&c| c == 0).unwrap_or(b.len())])
-                .into_owned()
-        };
-        v.push(("System", format!("{} {}", s(&u.sysname), s(&u.release))));
-        v.push(("Machine", s(&u.machine)));
-    }
-    if let Ok(i) = sys::sysinfo() {
-        let mb = |x: u32| (x as u64 * i.mem_unit as u64) >> 20;
-        v.push((
-            "Memory",
-            format!("{} MiB free of {} MiB", mb(i.freeram), mb(i.totalram)),
-        ));
-        v.push((
-            "Uptime",
-            format!(
-                "{}:{:02}:{:02}",
-                i.uptime / 3600,
-                i.uptime / 60 % 60,
-                i.uptime % 60
-            ),
-        ));
-        v.push(("Processes", format!("{}", i.procs)));
-    }
-    if let Ok(fb) = ulib::fb::Framebuffer::open() {
-        v.push(("Display", format!("{}x{}, 32-bit", fb.width(), fb.height())));
-    }
-    v
+    gui::system_info()
 }
 
 #[no_mangle]

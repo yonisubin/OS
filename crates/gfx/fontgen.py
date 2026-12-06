@@ -11,7 +11,7 @@ from PIL import Image, ImageDraw, ImageFont
 FONTS = sys.argv[1] if len(sys.argv) > 1 else "/usr/share/fonts/truetype/dejavu"
 OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "src", "fontdata.rs")
 # Printable ASCII plus a few symbols the UI uses.
-CHARS = [chr(c) for c in range(32, 127)] + ["·", "•", "…", "×", "▲", "▼", "◀", "▶", "✓", "°", "█", "░", "—", "–", "←", "→", "↑", "↓"]
+CHARS = [chr(c) for c in range(32, 127)] + ["·", "•", "…", "×", "▲", "▼", "◀", "▶", "✓", "°", "█", "░", "—", "–", "←", "→", "↑", "↓", "“", "”", "‘", "’", "‹", "›", "−", "é"]
 
 # (Rust name, file, pixel size, cell height, fixed advance or None)
 SPECS = [

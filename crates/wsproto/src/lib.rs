@@ -19,7 +19,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 pub const SOCKET_PATH: &str = "/run/wsd.sock";
-pub const VERSION: u32 = 4;
+pub const VERSION: u32 = 5;
 const HEADER: usize = 8;
 /// Largest payload accepted (protects against garbage).
 pub const MAX_PAYLOAD: usize = 64 * 1024;
@@ -372,6 +372,11 @@ pub enum Msg {
     },
     /// Asks for one `WindowList` (and `Workspace`), as panels get them.
     ListWindows,
+    // ---- v5: settings ----
+    /// Client -> server: the settings files changed; re-read them.
+    ReloadConfig,
+    /// Server -> every client: settings changed (re-read and re-theme).
+    ConfigChanged,
 }
 
 impl Msg {
@@ -746,6 +751,8 @@ pub fn encode(m: &Msg) -> Vec<u8> {
             16
         }
         Msg::ListWindows => 17,
+        Msg::ReloadConfig => 18,
+        Msg::ConfigChanged => 117,
     };
     let mut out = Vec::with_capacity(HEADER + w.0.len());
     out.extend_from_slice(&kind.to_le_bytes());
@@ -943,6 +950,8 @@ fn decode_payload(kind: u16, p: &[u8]) -> Result<Msg, Malformed> {
             wid: r.u32()?,
         },
         17 => Msg::ListWindows,
+        18 => Msg::ReloadConfig,
+        117 => Msg::ConfigChanged,
         _ => return Err(Malformed),
     })
 }
@@ -1171,6 +1180,8 @@ mod tests {
             },
             Msg::SetWorkspace { ws: 2, wid: 7 },
             Msg::ListWindows,
+            Msg::ReloadConfig,
+            Msg::ConfigChanged,
             Msg::Hotkey {
                 code: 20,
                 modifiers: 6,

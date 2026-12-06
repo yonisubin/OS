@@ -94,6 +94,7 @@ impl Editor {
                 self.saved = self.text(w);
                 self.path = Some(String::from(path));
                 self.status(w, &format!("Opened {path}"));
+                gui::assoc::add_recent(path);
             }
             Err(e) if e.0 == abi::errno::ENOENT => {
                 // A new file: saved on the first Ctrl+S.
@@ -116,9 +117,10 @@ impl Editor {
                     .path
                     .clone()
                     .unwrap_or_else(|| fs::join(env::var("HOME").unwrap_or("/"), "untitled.txt"));
-                match dialogs::input(d, w, "Save As", "Save the file as:", &cur) {
-                    Some(p) if !p.is_empty() => p,
-                    _ => return false,
+                let name = String::from(fs::basename(&cur));
+                match gui::filechooser::save_file(d, w, "Save As", &cur, &name) {
+                    Some(p) => p,
+                    None => return false,
                 }
             }
         };
@@ -127,6 +129,7 @@ impl Editor {
             Ok(()) => {
                 self.saved = text;
                 self.status(w, &format!("Saved {path}"));
+                gui::assoc::add_recent(&path);
                 self.path = Some(path);
                 self.update(w);
                 true
@@ -262,9 +265,13 @@ pub fn main() -> i32 {
                             .path
                             .clone()
                             .unwrap_or_else(|| String::from(env::var("HOME").unwrap_or("/")));
-                        if let Some(p) =
-                            dialogs::input(&mut d, &mut w, "Open", "File to open:", &cur)
-                        {
+                        if let Some(p) = gui::filechooser::open_file(
+                            &mut d,
+                            &mut w,
+                            "Open",
+                            &cur,
+                            &[("Text files", &["txt", "md", "rs", "sh", "conf", "c", "h"])],
+                        ) {
                             e.load(&mut w, &p);
                         }
                     }

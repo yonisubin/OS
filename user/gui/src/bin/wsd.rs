@@ -16,6 +16,7 @@ use alloc::collections::VecDeque;
 use gfx::font::SANS_BOLD;
 use gfx::{Canvas, Damage, Image, Rect};
 use gui::conn::{UnixListener, UnixStream};
+use gui::deco::Deco;
 use gui::overlay::{self, MenuEntry, Prompt};
 use gui::theme::*;
 use ui::wm::{self, Snap};
@@ -421,6 +422,10 @@ struct Server {
     geom: Vec<(String, Rect)>,
     /// Windows minimized by "show desktop" (Super+D).
     desktop_hidden: Vec<u32>,
+    /// Decoration colours and pointer options from the settings.
+    deco: gui::deco::Deco,
+    left_handed: bool,
+    natural_scroll: bool,
 }
 
 fn mods_now(s: &Server) -> u8 {
@@ -1742,7 +1747,27 @@ impl Server {
         }
     }
 
+    /// Reads the desktop settings (decorations, pointer options).
+    fn load_config(&mut self) {
+        let a = gui::config::appearance();
+        self.deco = gui::deco::Deco::from_appearance(&a);
+        self.left_handed = a.left_handed;
+        self.natural_scroll = a.natural_scroll;
+    }
+
+    /// A client changed the settings: apply them and tell every client.
+    fn reload_config(&mut self) {
+        self.load_config();
+        for ci in 0..self.clients.len() {
+            if self.clients[ci].is_some() {
+                self.send(ci, &Msg::ConfigChanged);
+            }
+        }
+        self.damage.add(Rect::new(0, 0, self.sw, self.sh));
+    }
+
     fn on_wheel(&mut self, delta: i32) {
+        let delta = if self.natural_scroll { -delta } else { delta };
         self.flush_motion();
         if let Some((wid, Part::Content)) = self.hit(self.cx, self.cy) {
             self.pointer_event(wid, pointer::WHEEL, 0, delta);
@@ -2168,6 +2193,7 @@ impl Server {
                 let w = self.window_infos();
                 self.send_list(ci, w);
             }
+            Msg::ReloadConfig => self.reload_config(),
             Msg::Minimize { wid } => self.minimize(wid),
             Msg::MoveWindow { id, x, y } => {
                 if let Some(w) = self.wins.iter().find(|x| x.client == ci && x.cid == id) {
@@ -2321,7 +2347,7 @@ impl Server {
                 }
                 for (i, w) in vis.iter().enumerate() {
                     if !skip[i] {
-                        draw_window(&mut c, w, self.focus == Some(w.wid), self.hot);
+                        draw_window(&mut c, w, self.focus == Some(w.wid), self.hot, &self.deco);
                     }
                 }
                 if let Some((_, p)) = self.drag.as_ref().and_then(|d| d.preview) {
@@ -2389,21 +2415,21 @@ fn outline(content: Rect) -> Rect {
     )
 }
 
-fn draw_window(c: &mut Canvas, w: &Win, focused: bool, hot: Option<(u32, Part)>) {
+fn draw_window(c: &mut Canvas, w: &Win, focused: bool, hot: Option<(u32, Part)>, d: &Deco) {
     if w.decorated() {
         let f = w.frame();
         c.shadow(f, SHADOW, if focused { 150 } else { 90 });
-        c.fill_rect(f, if focused { BORDER_STRONG } else { BORDER });
+        c.fill_rect(f, if focused { d.border_focused } else { d.border });
         let t = w.title_bar();
         if focused {
-            c.fill_gradient(t, TITLE_ACTIVE_TOP, TITLE_ACTIVE_BOTTOM);
+            c.fill_gradient(t, d.active_top, d.active_bottom);
         } else {
-            c.fill_gradient(t, TITLE_INACTIVE_TOP, TITLE_INACTIVE_BOTTOM);
+            c.fill_gradient(t, d.inactive_top, d.inactive_bottom);
         }
         let fg = if focused {
-            TITLE_TEXT_ACTIVE
+            d.text_active
         } else {
-            TITLE_TEXT_INACTIVE
+            d.text_inactive
         };
         let nbtn = if w.resizable() { 3 } else { 2 };
         c.text_clipped(
@@ -2424,14 +2450,14 @@ fn draw_window(c: &mut Canvas, w: &Win, focused: bool, hot: Option<(u32, Part)>)
                 let col = if p == Part::Close {
                     CLOSE_HOVER
                 } else {
-                    gfx::rgb(0x5a, 0x8d, 0xf0)
+                    d.button_hot
                 };
                 c.fill_rect(
                     b,
                     if focused || p == Part::Close {
                         col
                     } else {
-                        BORDER_STRONG
+                        d.border_focused
                     },
                 );
             }
@@ -2477,7 +2503,7 @@ fn draw_window(c: &mut Canvas, w: &Win, focused: bool, hot: Option<(u32, Part)>)
             };
             c.blit(&img, content.x, content.y);
         }
-        _ => c.fill_rect(content, WINDOW_BG),
+        _ => c.fill_rect(content, d.window_bg),
     }
 }
 
@@ -2561,7 +2587,11 @@ pub fn main() -> i32 {
         hang: None,
         geom: Vec::new(),
         desktop_hidden: Vec::new(),
+        deco: Default::default(),
+        left_handed: false,
+        natural_scroll: false,
     };
+    s.load_config();
     s.damage.add(Rect::new(0, 0, sw, sh));
     s.compose();
     let (img, cw, ch, hx, hy) = gui::cursor::arrow();
@@ -2650,7 +2680,10 @@ pub fn main() -> i32 {
                     }
                     ev::EV_KEY => {
                         let button = match e.code {
-                            ev::BTN_LEFT | ev::BTN_TOUCH => Some(wsproto::button::LEFT),
+                            ev::BTN_TOUCH => Some(wsproto::button::LEFT),
+                            ev::BTN_LEFT if s.left_handed => Some(wsproto::button::RIGHT),
+                            ev::BTN_RIGHT if s.left_handed => Some(wsproto::button::LEFT),
+                            ev::BTN_LEFT => Some(wsproto::button::LEFT),
                             ev::BTN_RIGHT => Some(wsproto::button::RIGHT),
                             ev::BTN_MIDDLE => Some(wsproto::button::MIDDLE),
                             _ => None,

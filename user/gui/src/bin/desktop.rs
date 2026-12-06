@@ -1,5 +1,6 @@
-//! desktop: the wallpaper with application icons, and the panel at the
-//! bottom of the screen (launcher menu, open windows, clock).
+//! desktop: the wallpaper with application icons and the contents of
+//! `~/Desktop`, and the panel at the bottom of the screen (launcher menu,
+//! open windows, workspace pager, clock).
 //! Started by wsd. Opens a terminal at start (`desktop --no-terminal` to skip).
 #![no_std]
 #![no_main]
@@ -8,11 +9,13 @@ extern crate alloc;
 
 use abi::input::key;
 use gfx::font::{SANS, SANS_BOLD, SANS_LARGE};
+use gfx::Surface;
 use gfx::{rgb, Rect};
-use gui::apps::{self, draw_icon, App};
+use gui::apps::{self, draw_icon, App, Icon};
 use gui::theme::*;
 use gui::widgets::ClickTracker;
 use gui::{flags, Display, Msg, Window};
+use ui::config::{mix, Appearance};
 use ulib::prelude::*;
 use wsproto::{button, pointer, WindowInfo};
 
@@ -29,7 +32,9 @@ const HIT_START: usize = usize::MAX;
 const HIT_PAGER: usize = usize::MAX - 16;
 
 struct Desktop {
-    apps: Vec<&'static App>,
+    apps: Vec<App>,
+    /// `~/Desktop` entries (name, is a folder), shown after the apps.
+    files: Vec<(String, bool)>,
     wall: Window,
     panel: Window,
     menu: Option<Window>,
@@ -43,15 +48,73 @@ struct Desktop {
     /// Workspace shown and how many there are.
     workspace: u8,
     workspaces: u8,
+    /// Settings, and the wallpaper picture scaled to the wall (with its path).
+    look: Appearance,
+    wallpaper: Option<(String, Surface)>,
 }
 
-fn clock_text() -> String {
-    let (_, _, _, h, m, _, _) = ulib::time::civil(ulib::time::now());
-    format!("{h:02}:{m:02}")
+fn clock_text(look: &Appearance) -> String {
+    let (_, _, _, h, m, s, _) = ulib::time::civil(ulib::time::now());
+    look.clock(h, m, s)
+}
+
+/// A picture scaled to cover `w` x `h` (cropping what sticks out).
+fn load_wallpaper(path: &str, w: u32, h: u32) -> Option<Surface> {
+    let img = gfx::image::decode(&fs::read(path).ok()?).ok()?;
+    if img.width == 0 || img.height == 0 {
+        return None;
+    }
+    // Scale by the larger ratio so no edge is left uncovered.
+    let (sw, sh) = (img.width as u64, img.height as u64);
+    let (dw, dh) = if w as u64 * sh > h as u64 * sw {
+        (w as u64, sh * w as u64 / sw)
+    } else {
+        (sw * h as u64 / sh, h as u64)
+    };
+    let mut out = Surface::new(w, h, 0);
+    let dst = Rect::new(
+        (w as i32 - dw as i32) / 2,
+        (h as i32 - dh as i32) / 2,
+        dw as i32,
+        dh as i32,
+    );
+    out.canvas().blit_scaled(&img.view(), dst);
+    Some(out)
 }
 
 fn launch(app: &App) {
-    let _ = gui::spawn(app.path, &[]);
+    let _ = gui::spawn(&app.path, &[]);
+}
+
+fn desktop_dir() -> String {
+    fs::join(env::var("HOME").unwrap_or("/"), "Desktop")
+}
+
+/// The `~/Desktop` folder's entries, folders first.
+fn desktop_files() -> Vec<(String, bool)> {
+    let dir = desktop_dir();
+    let mut v: Vec<(String, bool)> = fs::read_dir(&dir)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|e| !e.name.starts_with('.'))
+        .map(|e| {
+            let dir = fs::is_dir(&fs::join(&dir, &e.name));
+            (e.name, dir)
+        })
+        .collect();
+    v.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    v
+}
+
+fn file_icon(name: &str, dir: bool) -> Icon {
+    if dir {
+        return Icon::Files;
+    }
+    if ui::files::is_image(name) {
+        Icon::Viewer
+    } else {
+        Icon::Editor
+    }
 }
 
 impl Desktop {
@@ -66,41 +129,113 @@ impl Desktop {
         )
     }
 
+    /// Every wall icon: (label, picture).
+    fn wall_icons(&self) -> Vec<(String, Icon)> {
+        let mut v: Vec<(String, Icon)> =
+            self.apps.iter().map(|a| (a.name.clone(), a.icon)).collect();
+        v.extend(
+            self.files
+                .iter()
+                .map(|(n, d)| (n.clone(), file_icon(n, *d))),
+        );
+        v
+    }
+
+    /// Opens wall icon `i`: an application, or a `~/Desktop` entry with its
+    /// default application (folders in the file manager).
+    fn activate(&self, i: usize) {
+        if let Some(app) = self.apps.get(i) {
+            launch(app);
+        } else if let Some((name, dir)) = self.files.get(i - self.apps.len()) {
+            let p = fs::join(&desktop_dir(), name);
+            if *dir {
+                let _ = gui::spawn("/bin/files", &[&p]);
+            } else if let Err(e) = gui::assoc::open(&p) {
+                eprintln!("desktop: {e}");
+            }
+        }
+    }
+
+    /// Re-reads `~/Desktop`; redraws when it changed.
+    fn refresh_files(&mut self) {
+        let f = desktop_files();
+        if f != self.files {
+            self.files = f;
+            if self
+                .selected_icon
+                .is_some_and(|i| i >= self.apps.len() + self.files.len())
+            {
+                self.selected_icon = None;
+            }
+            self.draw_wall();
+        }
+    }
+
+    /// Applies changed settings.
+    fn reload_settings(&mut self) {
+        self.look = gui::config::appearance();
+        let path = self.look.wallpaper.clone();
+        if path.is_empty() {
+            self.wallpaper = None;
+        } else if self.wallpaper.as_ref().map(|w| &w.0) != Some(&path) {
+            let (w, h) = (self.wall.width, self.wall.height);
+            self.wallpaper = load_wallpaper(&path, w, h).map(|s| (path, s));
+        }
+        if !self.look.show_icons {
+            self.selected_icon = None;
+        }
+        self.clock = clock_text(&self.look);
+        self.draw_wall();
+        self.draw_panel();
+    }
+
     fn draw_wall(&mut self) {
         let (w, h) = (self.wall.width as i32, self.wall.height as i32);
-        let apps = self.apps.clone();
+        let apps = if self.look.show_icons {
+            self.wall_icons()
+        } else {
+            Vec::new()
+        };
         let sel = self.selected_icon;
         let rects: Vec<Rect> = (0..apps.len()).map(|i| self.icon_rect(i)).collect();
+        let (top, bottom) = self.look.backdrop;
+        let picture = self.wallpaper.as_ref().map(|w| &w.1);
         let mut c = self.wall.canvas();
-        c.fill_gradient(Rect::new(0, 0, w, h), DESKTOP_TOP, DESKTOP_BOTTOM);
-        // Watermark.
-        let t = "Rux32";
-        let tw = SANS_LARGE.width(t) as i32;
-        c.text(SANS_LARGE, w - tw - 24, h - 56, t, rgb(0x5d, 0x7b, 0xb0));
-        let sub = "a UNIX-like OS in Rust for RISC-V";
-        let sw = SANS.width(sub) as i32;
-        c.text(SANS, w - sw - 24, h - 30, sub, rgb(0x4a, 0x63, 0x92));
-        for (i, app) in apps.iter().enumerate() {
+        match picture {
+            Some(p) => c.blit(&p.view(), 0, 0),
+            None => {
+                c.fill_gradient(Rect::new(0, 0, w, h), top, bottom);
+                // Watermark, in a lighter shade of the background.
+                let t = "Rux32";
+                let tw = SANS_LARGE.width(t) as i32;
+                let white = rgb(0xff, 0xff, 0xff);
+                c.text(SANS_LARGE, w - tw - 24, h - 56, t, mix(bottom, white, 110));
+                let sub = "a UNIX-like OS in Rust for RISC-V";
+                let sw = SANS.width(sub) as i32;
+                c.text(SANS, w - sw - 24, h - 30, sub, mix(bottom, white, 80));
+            }
+        }
+        for (i, (name, icon)) in apps.iter().enumerate() {
             let cell = rects[i];
             if sel == Some(i) {
                 c.fill_round_rect(cell.inset(4), 6, rgb(0x3b, 0x5e, 0x9a));
             }
             let ir = Rect::new(cell.x + (CELL_W - ICON) / 2, cell.y + 6, ICON, ICON);
-            draw_icon(&mut c, app.icon, ir);
+            draw_icon(&mut c, *icon, ir);
             let label = Rect::new(cell.x + 2, cell.y + ICON + 10, CELL_W - 4, 18);
-            let lw = SANS.width(app.name) as i32;
+            let lw = SANS.width(name) as i32;
             let lx = label.x + ((label.w - lw) / 2).max(0);
             // Text with a soft shadow for contrast.
             c.text_clipped(
                 SANS,
                 Rect::new(lx + 1, label.y + 1, label.w, label.h),
-                app.name,
+                name,
                 rgb(0, 0, 0),
             );
             c.text_clipped(
                 SANS,
                 Rect::new(lx, label.y, label.w, label.h),
-                app.name,
+                name,
                 rgb(0xff, 0xff, 0xff),
             );
         }
@@ -299,6 +434,7 @@ impl Desktop {
 
     fn draw_menu(&mut self) {
         let apps = self.apps.clone();
+        let deco = gui::deco::Deco::from_appearance(&self.look);
         let hover = self.menu_hover;
         let Some(m) = self.menu.as_mut() else { return };
         let (w, h) = (m.width as i32, m.height as i32);
@@ -307,10 +443,10 @@ impl Desktop {
         c.fill_rect(Rect::new(1, 1, w - 2, h - 2), PANEL_BG);
         c.fill_gradient(
             Rect::new(1, 1, w - 2, 40),
-            TITLE_ACTIVE_TOP,
-            TITLE_ACTIVE_BOTTOM,
+            deco.active_top,
+            deco.active_bottom,
         );
-        c.text(SANS_BOLD, 14, 13, "Applications", TEXT_ON_ACCENT);
+        c.text(SANS_BOLD, 14, 13, "Applications", deco.text_active);
         for (i, app) in apps.iter().enumerate() {
             let row = Rect::new(5, 44 + i as i32 * MENU_ROW, w - 10, MENU_ROW);
             let fg = if hover == Some(i) {
@@ -320,7 +456,7 @@ impl Desktop {
                 TEXT
             };
             draw_icon(&mut c, app.icon, Rect::new(row.x + 6, row.y + 5, 24, 24));
-            c.text(SANS, row.x + 40, row.y + (MENU_ROW - 16) / 2, app.name, fg);
+            c.text(SANS, row.x + 40, row.y + (MENU_ROW - 16) / 2, &app.name, fg);
         }
         m.present_all();
     }
@@ -339,6 +475,7 @@ impl Desktop {
                 self.windows = windows;
                 self.draw_panel();
             }
+            Msg::ConfigChanged => self.reload_settings(),
             Msg::Workspace { current, count } => {
                 if (current, count) != (self.workspace, self.workspaces) {
                     self.workspace = current;
@@ -391,7 +528,7 @@ impl Desktop {
                 pointer::DOWN if b == button::LEFT => {
                     if let Some(i) = self.menu_row(y) {
                         let _ = x;
-                        launch(self.apps[i]);
+                        launch(&self.apps[i]);
                         self.menu = None;
                         self.draw_panel();
                     }
@@ -448,21 +585,26 @@ impl Desktop {
                 if self.menu.take().is_some() {
                     self.draw_panel();
                 }
-                let hit = (0..self.apps.len()).find(|&i| self.icon_rect(i).contains(x, y));
+                let n = if self.look.show_icons {
+                    self.apps.len() + self.files.len()
+                } else {
+                    0
+                };
+                let hit = (0..n).find(|&i| self.icon_rect(i).contains(x, y));
                 let double = b == button::LEFT && self.icon_clicks.press(x, y);
                 if hit != self.selected_icon {
                     self.selected_icon = hit;
                     self.draw_wall();
                 }
                 if let (Some(i), true) = (hit, double) {
-                    launch(self.apps[i]);
+                    self.activate(i);
                 }
             }
             Msg::Key {
                 id, code, state: 1, ..
             } if id == wall => {
                 if let (key::ENTER, Some(i)) = (code, self.selected_icon) {
-                    launch(self.apps[i]);
+                    self.activate(i);
                 }
             }
             _ => {}
@@ -493,8 +635,14 @@ pub fn main() -> i32 {
             flags::PANEL,
         )
         .expect("panel window");
+    // The usual folders of a home directory.
+    let home = String::from(env::var("HOME").unwrap_or("/"));
+    for dir in ["Desktop", "Documents", "Downloads", "Pictures"] {
+        let _ = fs::mkdir(&fs::join(&home, dir), 0o755);
+    }
     let mut desk = Desktop {
         apps: apps::installed(),
+        files: desktop_files(),
         wall,
         panel,
         menu: None,
@@ -503,13 +651,14 @@ pub fn main() -> i32 {
         icon_clicks: ClickTracker::default(),
         windows: Vec::new(),
         panel_hover: None,
-        clock: clock_text(),
+        clock: String::new(),
         width: w as i32,
         workspace: 0,
         workspaces: wsproto::WORKSPACES,
+        look: Appearance::default(),
+        wallpaper: None,
     };
-    desk.draw_wall();
-    desk.draw_panel();
+    desk.reload_settings();
     if !env::args().iter().any(|a| a == "--no-terminal") {
         if let Some(app) = desk.apps.iter().find(|a| a.path == "/bin/term") {
             launch(app);
@@ -524,12 +673,13 @@ pub fn main() -> i32 {
             return 0;
         }
         {
-            let now = clock_text();
+            let now = clock_text(&desk.look);
             if now != desk.clock {
                 desk.clock = now;
                 desk.draw_panel();
             }
         }
+        desk.refresh_files();
         gui::reap_children();
     }
 }

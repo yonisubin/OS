@@ -23,6 +23,8 @@
 
 extern crate alloc;
 
+pub mod config;
+pub mod files;
 pub mod icons;
 pub mod layout;
 pub mod lists;
@@ -508,6 +510,8 @@ pub struct Ui {
     needs_layout: bool,
     /// Modifier keys held (from the last pointer or key event).
     mods: u8,
+    /// Longest gap between the clicks of a double click.
+    pub double_click_ms: u64,
 }
 
 impl Ui {
@@ -536,6 +540,7 @@ impl Ui {
             hover_pos: (0, 0),
             tooltip: None,
             needs_layout: true,
+            double_click_ms: 450,
             mods: 0,
         }
     }
@@ -1010,7 +1015,7 @@ impl Ui {
             Event::Down { x, y, button, .. } => {
                 let now = self.now_ms;
                 let (t, lx, ly, n) = self.last_click;
-                let clicks = if now.saturating_sub(t) < 450
+                let clicks = if now.saturating_sub(t) < self.double_click_ms
                     && (x - lx).abs() < 5
                     && (y - ly).abs() < 5
                     && button == button::LEFT
