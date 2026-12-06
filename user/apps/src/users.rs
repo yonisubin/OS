@@ -207,7 +207,12 @@ pub fn become_user(u: &User) -> Result<(), ulib::Errno> {
 /// Appends a session record to /var/run/utmp and /var/log/wtmp
 /// (text lines: user tty login-time pid).
 pub fn record_login(user: &str) {
-    let line = format!("{user} console {} {}\n", ulib::time::now(), sys::getpid());
+    record_login_on(user, "console");
+}
+
+/// Like `record_login`, for a session on terminal `tty` (e.g. pts/0).
+pub fn record_login_on(user: &str, tty: &str) {
+    let line = format!("{user} {tty} {} {}\n", ulib::time::now(), sys::getpid());
     for f in ["/var/run/utmp", "/var/log/wtmp"] {
         let _ = fs::mkdir(fs::dirname(fs::dirname(f)), 0o755);
         let _ = fs::mkdir(fs::dirname(f), 0o755);

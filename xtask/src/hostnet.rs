@@ -15,6 +15,11 @@ pub struct TestNet {
     pub http_port: u16,
     /// Host port forwarded to guest port 8080.
     pub fwd_port: u16,
+    /// Host port forwarded to guest port 22 (sshd).
+    pub ssh_port: u16,
+    /// A host key pair for logging in to the guest with the host's
+    /// OpenSSH client, if `ssh` and `ssh-keygen` are installed.
+    pub ssh_key: Option<PathBuf>,
     pub tftp_dir: PathBuf,
     /// `openssl s_server` instances, if openssl is installed.
     pub tls: Option<TlsServers>,
@@ -182,6 +187,10 @@ fn respond(mut s: TcpStream) {
             Ok(pem) => send(&mut s, "200 OK", "", &pem),
             Err(_) => send(&mut s, "404 Not Found", "", b"no test CA\n"),
         },
+        "/testkey.pub" => match std::fs::read(crate::out_dir().join("ssh/id_ed25519.pub")) {
+            Ok(k) => send(&mut s, "200 OK", "", &k),
+            Err(_) => send(&mut s, "404 Not Found", "", b"no test key\n"),
+        },
         "/redirect" => send(&mut s, "302 Found", "Location: /hello.txt\r\n", b"moved\n"),
         "/chunked" => {
             let _ = s.write_all(
@@ -207,6 +216,34 @@ fn respond(mut s: TcpStream) {
     }
 }
 
+/// Creates (once) the key the host's ssh logs in to the guest with.
+fn ssh_test_key() -> Option<PathBuf> {
+    let have = |t: &str| {
+        std::process::Command::new("sh")
+            .args(["-c", &format!("command -v {t}")])
+            .output()
+            .is_ok_and(|o| o.status.success())
+    };
+    if !have("ssh") || !have("ssh-keygen") {
+        return None;
+    }
+    let dir = crate::out_dir().join("ssh");
+    let key = dir.join("id_ed25519");
+    if !key.exists() {
+        std::fs::create_dir_all(&dir).ok()?;
+        let ok = std::process::Command::new("ssh-keygen")
+            .args(["-q", "-t", "ed25519", "-N", "", "-C", "rux32-test", "-f"])
+            .arg(&key)
+            .status()
+            .ok()?
+            .success();
+        if !ok {
+            return None;
+        }
+    }
+    Some(key)
+}
+
 impl TestNet {
     pub fn start() -> TestNet {
         let l = TcpListener::bind("127.0.0.1:0").expect("binding the test HTTP server");
@@ -217,6 +254,11 @@ impl TestNet {
             }
         });
         let fwd_port = free_port();
+        let ssh_port = free_port();
+        let ssh_key = ssh_test_key();
+        if ssh_key.is_none() {
+            eprintln!("note: no OpenSSH client on the host; host ssh scenario steps are skipped");
+        }
         let tftp_dir = crate::out_dir().join("tftp");
         let _ = std::fs::create_dir_all(&tftp_dir);
         std::fs::write(tftp_dir.join("boot.txt"), "served by tftp\n".repeat(100)).unwrap();
@@ -227,6 +269,8 @@ impl TestNet {
         TestNet {
             http_port,
             fwd_port,
+            ssh_port,
+            ssh_key,
             tftp_dir,
             tls,
         }
@@ -236,6 +280,7 @@ impl TestNet {
     pub fn qemu_opts(&self) -> Vec<String> {
         vec![
             format!("hostfwd=tcp:127.0.0.1:{}-:8080", self.fwd_port),
+            format!("hostfwd=tcp:127.0.0.1:{}-:22", self.ssh_port),
             format!("tftp={}", self.tftp_dir.display()),
         ]
     }
@@ -255,7 +300,39 @@ impl TestNet {
             .replace("{{HTTPS_WRONG}}", &format!("10.0.2.2:{wrong}"))
             .replace("{{HTTP}}", &format!("10.0.2.2:{}", self.http_port))
             .replace("{{FWD}}", &self.fwd_port.to_string())
+            .replace("{{SSH_FWD}}", &self.ssh_port.to_string())
             .replace("{{BIG_SHA256}}", &big_sha256())
+    }
+
+    /// Runs `command` in the guest with the host's `ssh` (user `user`, the
+    /// test key) through the forwarded port; returns its output.
+    pub fn ssh_to_guest(&self, command: &str) -> Result<String, String> {
+        let key = self.ssh_key.as_ref().ok_or("no host ssh")?;
+        let out = std::process::Command::new("ssh")
+            .args(["-F", "/dev/null", "-p", &self.ssh_port.to_string(), "-i"])
+            .arg(key)
+            .args([
+                "-o",
+                "StrictHostKeyChecking=no",
+                "-o",
+                "UserKnownHostsFile=/dev/null",
+                "-o",
+                "BatchMode=yes",
+                "-o",
+                "IdentitiesOnly=yes",
+                "-o",
+                "LogLevel=ERROR",
+                "-o",
+                "ConnectTimeout=30",
+                "user@127.0.0.1",
+                command,
+            ])
+            .output()
+            .map_err(|e| e.to_string())?;
+        let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
+        text.push_str(&String::from_utf8_lossy(&out.stderr));
+        text.push_str(&format!("[exit {}]", out.status.code().unwrap_or(-1)));
+        Ok(text)
     }
 
     /// GETs `path` from the guest through the forwarded port.

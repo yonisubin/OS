@@ -18,6 +18,10 @@
 //!                  host) must contain TEXT
 //!   `?get PATH TEXT`  the host fetches PATH from the guest's port 8080
 //!                  (forwarded) and expects TEXT in the reply
+//!   `@ssh ...`     a line that needs the host's OpenSSH client
+//!   `?ssh CMD => TEXT`  the host's ssh runs CMD in the guest (as `user`,
+//!                  with the key served at /testkey.pub, through the
+//!                  port forwarded to 22); the output must contain TEXT
 //!
 //! `{{HTTP}}` in a line becomes the host test server's address as seen
 //! from the guest, `{{BIG_SHA256}}` the checksum of its /big.bin.
@@ -229,6 +233,11 @@ pub fn run_all_with(kernel: &Path, disk: Option<&Path>, dir: &Path) {
                 Some(rest) => rest,
                 None => line,
             };
+            let line = match line.strip_prefix("@ssh ") {
+                Some(_) if testnet.ssh_key.is_none() => continue,
+                Some(rest) => rest,
+                None => line,
+            };
             let expanded = testnet.expand(line);
             let line = expanded.as_str();
             if let Some(keys) = line.strip_prefix(">>> ") {
@@ -274,6 +283,20 @@ pub fn run_all_with(kernel: &Path, disk: Option<&Path>, dir: &Path) {
                             "{ctx}: host file {path}: {r:?} does not contain {want:?}"
                         )),
                         _ => thread::sleep(Duration::from_millis(200)),
+                    }
+                }
+            } else if let Some(rest) = line.strip_prefix("?ssh ") {
+                // `?ssh COMMAND => TEXT`: the host's ssh runs COMMAND in
+                // the guest; its output must contain TEXT.
+                let (cmd, want) = rest.split_once(" => ").unwrap_or((rest, ""));
+                let start = Instant::now();
+                loop {
+                    match testnet.ssh_to_guest(cmd) {
+                        Ok(out) if out.contains(want) => break,
+                        r if start.elapsed() > step_timeout() => {
+                            con.dump_and_fail(&format!("{ctx}: ssh {cmd:?} from the host: {r:?}"))
+                        }
+                        _ => thread::sleep(Duration::from_millis(500)),
                     }
                 }
             } else if let Some(rest) = line.strip_prefix("?get ") {

@@ -15,6 +15,7 @@ pub const DEBUG: u32 = 7;
 /// Facilities (already shifted).
 pub const USER: u32 = 1 << 3;
 pub const DAEMON: u32 = 3 << 3;
+pub const AUTH: u32 = 4 << 3;
 pub const CRON: u32 = 9 << 3;
 
 /// Sends `msg` with `tag` and priority (facility | severity). Errors are

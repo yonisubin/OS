@@ -14,6 +14,7 @@ dependencies = [
  "crypto",
  "net",
  "rxc",
+ "ssh",
  "textkit",
  "tls",
  "ulib",
@@ -117,6 +118,13 @@ name = "rxc-cli"
 version = "0.1.0"
 dependencies = [
  "rxc",
+]
+
+[[package]]
+name = "ssh"
+version = "0.1.0"
+dependencies = [
+ "crypto",
 ]
 
 [[package]]

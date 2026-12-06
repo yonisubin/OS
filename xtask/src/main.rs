@@ -651,11 +651,26 @@ fn run(opts: &Opts) {
         println!("creating {} ({DISK_MB} MiB ext2)", img.display());
         make_image(&img, &files);
     }
+    // SSH from the host: `ssh -p 2222 user@localhost` (RUX32_SSH_PORT
+    // changes the port, 0 turns the forward off).
+    let ssh_port: u16 = env::var("RUX32_SSH_PORT")
+        .ok()
+        .and_then(|p| p.parse().ok())
+        .unwrap_or(2222);
+    let mut net_opts = Vec::new();
+    if ssh_port != 0 {
+        if std::net::TcpListener::bind(("127.0.0.1", ssh_port)).is_ok() {
+            net_opts.push(format!("hostfwd=tcp:127.0.0.1:{ssh_port}-:22"));
+            println!("ssh into Rux32 with: ssh -p {ssh_port} user@localhost");
+        } else {
+            println!("note: port {ssh_port} is busy, so there is no SSH forward");
+        }
+    }
     let mut c = qemu(&Machine {
         kernel: &kernel,
         disk: (!opts.ram).then_some(img.as_path()),
         append: "init.autologin=root",
-        net_opts: &[],
+        net_opts: &net_opts,
         share: opts.share.as_deref(),
     });
     if opts.gdb {

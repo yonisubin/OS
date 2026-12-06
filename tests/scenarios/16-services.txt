@@ -1,6 +1,7 @@
 # Services supervised by init (/etc/services.d, the service command).
 > service list
 < httpd        disabled  stopped
+< sshd         enabled   running
 > service httpd status; echo status=$?
 < status=3
 > su user -c 'service httpd start'
@@ -22,4 +23,4 @@
 > printf 'exec=/bin/sleep 1000\nrestart=always\n' > /etc/services.d/nap.conf; service reload; service nap start
 < nap: started
 > service nap stop; rm /etc/services.d/nap.conf; service reload
-< 3 services
+< 4 services

@@ -1,0 +1,9 @@
+[package]
+name = "ssh"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "SSH-2 transport, authentication and channels for Rux32 (no_std, sans-I/O)"
+
+[dependencies]
+crypto = { path = "../crypto" }
