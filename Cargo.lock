@@ -49,6 +49,7 @@ name = "gui"
 version = "0.1.0"
 dependencies = [
  "abi",
+ "apps",
  "gfx",
  "ui",
  "ulib",
