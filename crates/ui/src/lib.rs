@@ -23,12 +23,14 @@
 
 extern crate alloc;
 
+pub mod icons;
 pub mod layout;
 pub mod lists;
 pub mod menus;
 pub mod text;
 pub mod theme;
 pub mod widgets;
+pub mod wm;
 
 use alloc::boxed::Box;
 use alloc::string::String;
@@ -36,6 +38,7 @@ use alloc::vec::Vec;
 use core::any::Any;
 use gfx::font::SANS;
 use gfx::{Canvas, Damage, Rect};
+pub use icons::IconView;
 pub use layout::{column, row, Flex, Grid, ScrollArea, Splitter, Stack};
 pub use lists::{Column, ListItem, ListView, TableView, TreeItem, TreeView};
 pub use menus::{ComboBox, MenuBar, MenuItem, Tabs};
@@ -199,6 +202,8 @@ pub struct Cx<'a> {
     pub theme: &'a Theme,
     pub id: Id,
     pub focused: bool,
+    /// Modifier keys held during the event (`mods::*`).
+    pub mods: u8,
     actions: &'a mut Vec<Action>,
     repaint: bool,
     relayout: bool,
@@ -501,6 +506,8 @@ pub struct Ui {
     hover_pos: (i32, i32),
     tooltip: Option<(Rect, String)>,
     needs_layout: bool,
+    /// Modifier keys held (from the last pointer or key event).
+    mods: u8,
 }
 
 impl Ui {
@@ -529,7 +536,14 @@ impl Ui {
             hover_pos: (0, 0),
             tooltip: None,
             needs_layout: true,
+            mods: 0,
         }
+    }
+
+    /// Records the modifier keys held (the window passes them with each
+    /// pointer event; widgets read them as `Cx::mods`).
+    pub fn set_mods(&mut self, m: u8) {
+        self.mods = m;
     }
 
     pub fn width(&self) -> i32 {
@@ -706,6 +720,7 @@ impl Ui {
             theme,
             st,
             actions,
+            mods,
             ..
         } = self;
         let Some(n) = root.find_mut(id) else {
@@ -718,6 +733,7 @@ impl Ui {
             theme,
             id,
             focused: st.focus == Some(id),
+            mods: *mods,
             actions,
             repaint: false,
             relayout: false,
@@ -814,6 +830,7 @@ impl Ui {
                     theme,
                     id: owner,
                     focused: st.focus == Some(owner),
+                    mods: 0,
                     actions,
                     repaint: true,
                     relayout: false,
@@ -1057,6 +1074,7 @@ impl Ui {
                 }
             }
             Event::Key { code, mods, .. } => {
+                self.mods = mods;
                 // Shortcuts first.
                 let sc = self
                     .shortcuts

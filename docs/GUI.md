@@ -11,14 +11,20 @@ The design and milestones (G1–G7) are in [GUI_PLAN.md](GUI_PLAN.md); what come
 ## Using it
 
 - **Starting:** `init` starts the window server `wsd` when `/dev/fb0` exists. The boot argument `init.gui=0` turns this off. You can also run `wsd &` by hand from the console shell.
-- **Desktop:** double-click an icon to start an application, or use the **Rux32** menu in the panel. The panel lists the open windows: click one to focus it, or click the focused one to minimize it. The clock is on the right.
+- **Desktop:** double-click an icon to start an application, or use the **Rux32** menu in the panel. The panel lists the open windows of the current workspace: click one to focus it, or click the focused one to minimize it. The workspace pager and the clock are on the right.
 - **Windows:**
-  - Drag the title bar to move a window. Double-click it, or press the square button, to maximize.
-  - Drag the bottom-right corner, or the right or bottom edge, to resize.
-  - The buttons on the right of the title bar close, maximize and minimize.
+  - Drag the title bar to move a window, or Alt+drag anywhere in it. Double-click the title, or press the square button, to maximize.
+  - Drag any edge or corner to resize; the window redraws as you drag.
+  - Drag a window against the left or right screen edge to fill that half, or against the top to maximize; an outline previews where it goes. Dragging a snapped window away restores its size.
+  - The buttons on the right of the title bar close, maximize and minimize. Right-click the title bar (or press Alt+Space) for the window menu: move, resize, always on top, shade, fullscreen, move to another workspace, close. A middle click on the title shades the window.
+  - Closing a program that does not respond, a second time after a few seconds, offers to force it to quit.
+  - wsd remembers where each application's window was and opens the next one there.
+- **Workspaces:** four virtual desktops. Ctrl+Alt+Left/Right switch; add Shift to take the focused window along. Click a cell of the pager in the panel to switch. `wmctl` lists windows and switches workspaces from the shell.
 - **Keyboard:**
-  - Alt+Tab switches windows and Alt+F4 closes the focused one.
-  - Ctrl+Alt+T opens a terminal. The Windows/Meta key opens the menu.
+  - Alt+Tab shows the switcher with live thumbnails; keep Alt down and press Tab (Shift+Tab goes back), then release Alt. Esc cancels.
+  - Alt+F4 closes the focused window; Alt+F7 and Alt+F8 move and resize it with the arrow keys (Shift for fine steps, Enter to finish, Esc to undo).
+  - Super+Left/Right snap the focused window to half the screen, Super+Up maximizes, Super+Down restores or minimizes, Super+D shows the desktop. F11 toggles fullscreen.
+  - Ctrl+Alt+T opens a terminal. The Windows/Meta key on its own opens the menu.
 - **Clipboard:**
   - Ctrl+C, Ctrl+X and Ctrl+V copy, cut and paste in text fields and editors; in terminals use Ctrl+Shift+C and Ctrl+Shift+V.
   - Selecting text with the mouse makes it the *primary selection*; a middle click pastes it.
@@ -38,6 +44,7 @@ The design and milestones (G1–G7) are in [GUI_PLAN.md](GUI_PLAN.md); what come
 | `files` | File manager. Double-click opens folders, shows images in `imgview`, edits text in `textpad` and runs programs in `term`. Backspace goes up a folder. Drag files out; files dropped on it are copied into the folder. |
 | `textpad` | Text editor with line numbers, auto-indent, mouse selection, undo/redo and the clipboard. Ctrl+N, Ctrl+O, Ctrl+S; asks before discarding changes. |
 | `clip` | The clipboard from the shell: `clip` copies standard input, `clip -o` prints. |
+| `wmctl` | The window manager from the shell: `wmctl` lists windows (id, workspace, geometry, state, title); `wmctl ws N`, `wmctl move ID N` and `wmctl activate ID`. |
 | `sysmon` | CPU and memory graphs, load average and the process list (from `/proc`). **End process** sends SIGTERM. |
 | `imgview` | Shows PPM, PGM and BMP images scaled to fit. Try `/usr/share/images/hills.ppm`. |
 | `life` | Conway's Game of Life. Click cells to toggle them. Space pauses, N steps, R randomizes, C clears. |
@@ -136,6 +143,8 @@ The block device is slot 0 and the network card slot 1. QEMU fills virtio slots 
 - **Queueing:** wsd queues output per client and writes it as the socket drains, so large transfers are never cut short. A client that stops reading entirely is dropped.
 - **Dragging:** a client may start a drag only while a mouse button is held on one of its windows. wsd then follows the pointer and tells windows when the drag is over them. Releasing the button drops the data on the window under the pointer; Esc cancels.
 
+**Version 4** (G10) added workspaces: `WindowInfo` carries the workspace and the window's geometry; panels get `Workspace{current,count}`; any client may send `SetWorkspace{ws,wid}` (switch, or move window `wid`) and `ListWindows` (one `WindowList` and `Workspace` in reply, used by `wmctl`). A second diagonal resize pointer was added.
+
 **Window flags:**
 - `DECORATED`: server-drawn title bar and border.
 - `RESIZABLE`.
@@ -153,6 +162,8 @@ Pointer coordinates are relative to the window's content area. Key events carry 
   - For each damaged rectangle it draws the cached background, then each window's shadow, frame, title bar and content. It draws straight into the mapped framebuffer, then flushes that rectangle.
   - Moving the pointer only moves the hardware cursor, so nothing is repainted.
   - Pointer motion is coalesced: each pass of the main loop handles one move.
+- **Occlusion:** for each damaged rectangle, windows (and the background) entirely behind an opaque frame above them are not drawn.
+- **Window management:** the geometry (resize edges, snapping, occlusion, thumbnails) is in `ui::wm`, tested on the host; the window menu, switcher, snap preview and the "not responding" prompt are drawn by `gui::overlay`. While a window is being resized wsd sends one `Configure` at a time and waits for the client's new buffer before the next. Windows on other workspaces are kept but neither drawn nor hit.
 - **Dead clients:** when a client disconnects, its windows go away.
 - **Errors:** wsd ignores SIGPIPE, and it drops messages to clients that stop reading.
 
@@ -195,6 +206,7 @@ Pointer coordinates are relative to the window's content area. Key events carry 
   - Protocol round trips.
   - Terminal emulation.
   - Toolkit layout, event dispatch, focus, text editing, lists, menus and painting, off screen.
+  - Window-management geometry (`ui::wm`): edges, resizing, snapping, occlusion, thumbnails.
 - **`guitest`** (in the guest) checks:
   - shared memory across `fork`;
   - memfds;
@@ -208,5 +220,6 @@ Pointer coordinates are relative to the window's content area. Key events carry 
   - opens About from the panel menu with the mouse;
   - starts the widget gallery, types into a text field and answers a modal dialog from the keyboard;
   - copies the field's text with Ctrl+A, Ctrl+C and reads it back with `clip -o`;
+  - snaps the gallery with Super+Left, switches to workspace 2 and back with Ctrl+Alt+arrows and restores it with Super+Down, checking each with `wmctl`;
   - checks the final screenshot for the panel, a terminal and the About window.
 - **The browser test** (`cargo xtask web test`) checks that the page switches to the desktop, and that the Screen and Terminal views both work.

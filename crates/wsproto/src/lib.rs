@@ -19,7 +19,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 pub const SOCKET_PATH: &str = "/run/wsd.sock";
-pub const VERSION: u32 = 3;
+pub const VERSION: u32 = 4;
 const HEADER: usize = 8;
 /// Largest payload accepted (protects against garbage).
 pub const MAX_PAYLOAD: usize = 64 * 1024;
@@ -52,7 +52,9 @@ pub mod cursor {
     pub const BUSY: u8 = 6;
     pub const MOVE: u8 = 7;
     pub const CROSSHAIR: u8 = 8;
-    pub const COUNT: u8 = 9;
+    /// The other diagonal (top-right / bottom-left corners).
+    pub const RESIZE_DIAG2: u8 = 9;
+    pub const COUNT: u8 = 10;
 }
 
 /// Selections for `ClipOffer`/`ClipRequest`.
@@ -151,7 +153,17 @@ pub struct WindowInfo {
     pub minimized: bool,
     /// `LIST_ICON`² pixels (`0xAARRGGBB`), or empty.
     pub icon: Vec<u32>,
+    /// Workspace (virtual desktop) the window is on.
+    pub workspace: u8,
+    /// Content rectangle on the screen.
+    pub x: i32,
+    pub y: i32,
+    pub w: u32,
+    pub h: u32,
 }
+
+/// Number of workspaces (virtual desktops).
+pub const WORKSPACES: u8 = 4;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Msg {
@@ -347,6 +359,19 @@ pub enum Msg {
         code: u16,
         modifiers: u8,
     },
+    /// To panels: the workspace shown, of `count`.
+    Workspace {
+        current: u8,
+        count: u8,
+    },
+    // ---- panel -> server (v4) ----
+    /// Shows workspace `ws`; with `wid` != 0 moves that window there instead.
+    SetWorkspace {
+        ws: u8,
+        wid: u32,
+    },
+    /// Asks for one `WindowList` (and `Workspace`), as panels get them.
+    ListWindows,
 }
 
 impl Msg {
@@ -697,6 +722,11 @@ pub fn encode(m: &Msg) -> Vec<u8> {
                 for p in &i.icon[..n] {
                     w.u32(*p);
                 }
+                w.u8(i.workspace);
+                w.i32(i.x);
+                w.i32(i.y);
+                w.u32(i.w);
+                w.u32(i.h);
             }
             107
         }
@@ -705,6 +735,17 @@ pub fn encode(m: &Msg) -> Vec<u8> {
             w.u8(*modifiers);
             108
         }
+        Msg::Workspace { current, count } => {
+            w.u8(*current);
+            w.u8(*count);
+            116
+        }
+        Msg::SetWorkspace { ws, wid } => {
+            w.u8(*ws);
+            w.u32(*wid);
+            16
+        }
+        Msg::ListWindows => 17,
     };
     let mut out = Vec::with_capacity(HEADER + w.0.len());
     out.extend_from_slice(&kind.to_le_bytes());
@@ -873,12 +914,18 @@ fn decode_payload(kind: u16, p: &[u8]) -> Result<Msg, Malformed> {
                     return Err(Malformed);
                 }
                 let icon = (0..n).map(|_| r.u32()).collect::<Result<_, _>>()?;
+                let workspace = r.u8()?;
                 windows.push(WindowInfo {
                     wid,
                     title,
                     focused,
                     minimized,
                     icon,
+                    workspace,
+                    x: r.i32()?,
+                    y: r.i32()?,
+                    w: r.u32()?,
+                    h: r.u32()?,
                 });
             }
             Msg::WindowList { windows }
@@ -887,6 +934,15 @@ fn decode_payload(kind: u16, p: &[u8]) -> Result<Msg, Malformed> {
             code: r.u16()?,
             modifiers: r.u8()?,
         },
+        116 => Msg::Workspace {
+            current: r.u8()?,
+            count: r.u8()?,
+        },
+        16 => Msg::SetWorkspace {
+            ws: r.u8()?,
+            wid: r.u32()?,
+        },
+        17 => Msg::ListWindows,
         _ => return Err(Malformed),
     })
 }
@@ -1089,6 +1145,11 @@ mod tests {
                         focused: true,
                         minimized: false,
                         icon: vec![],
+                        workspace: 0,
+                        x: -5,
+                        y: 6,
+                        w: 7,
+                        h: 8,
                     },
                     WindowInfo {
                         wid: 2,
@@ -1096,9 +1157,20 @@ mod tests {
                         focused: false,
                         minimized: true,
                         icon: vec![7; 256],
+                        workspace: 3,
+                        x: 1,
+                        y: 2,
+                        w: 3,
+                        h: 4,
                     },
                 ],
             },
+            Msg::Workspace {
+                current: 1,
+                count: 4,
+            },
+            Msg::SetWorkspace { ws: 2, wid: 7 },
+            Msg::ListWindows,
             Msg::Hotkey {
                 code: 20,
                 modifiers: 6,

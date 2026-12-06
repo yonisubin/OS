@@ -599,3 +599,65 @@ fn list_rows_start_drags() {
     assert!(acts.contains(&Action::DragStart(LIST)), "{acts:?}");
     assert_eq!(ui.get::<ListView>(LIST).unwrap().selection(), vec![1]);
 }
+
+#[test]
+fn icon_view_grid_selection_and_rubber_band() {
+    const ICONS: Id = 20;
+    let items = (0..10)
+        .map(|i| ListItem::new(&std::format!("file {i}")))
+        .collect();
+    let mut ui = Ui::new(node(ICONS, IconView::new(items).multi()));
+    ui.resize(4 + 3 * 92 + 12 + 4, 400);
+    let v = |ui: &Ui| ui.get::<IconView>(ICONS).unwrap().selection();
+    // Three columns: item 4 is in the second row, second column.
+    let c4 = ui.get::<IconView>(ICONS).unwrap().cell(4);
+    click(&mut ui, c4.x + 40, c4.y + 30);
+    assert_eq!(v(&ui), vec![4]);
+    assert!(ui.take_actions().contains(&Action::Selected(ICONS, 4)));
+    // Ctrl+click adds; arrows move in two dimensions.
+    let c0 = ui.get::<IconView>(ICONS).unwrap().cell(0);
+    ui.set_mods(mods::CTRL);
+    click(&mut ui, c0.x + 40, c0.y + 30);
+    ui.set_mods(0);
+    assert_eq!(v(&ui), vec![0, 4]);
+    key(&mut ui, 108, 0); // down: 0 -> 3
+    assert_eq!(v(&ui), vec![3]);
+    key(&mut ui, 106, 0); // right: 3 -> 4
+    assert_eq!(v(&ui), vec![4]);
+    // Rubber band over the first row selects items 0..3.
+    let (x0, y0) = (c0.x + 2, c0.y + 2);
+    let r = ui.node(ICONS).unwrap().rect;
+    let x1 = r.x + 4 + 3 * 92 - 4;
+    // Start in empty space below the last row.
+    let last = ui.get::<IconView>(ICONS).unwrap().cell(9);
+    let ey = last.bottom() + 10;
+    ui.handle(Event::Move {
+        x: x0,
+        y: ey,
+        buttons: 0,
+    });
+    ui.handle(Event::Down {
+        x: x0,
+        y: ey,
+        button: button::LEFT,
+        clicks: 1,
+    });
+    assert!(v(&ui).is_empty());
+    ui.handle(Event::Move {
+        x: x1,
+        y: y0 + 84 + 50,
+        buttons: 1,
+    });
+    ui.handle(Event::Up {
+        x: x1,
+        y: y0 + 84 + 50,
+        button: button::LEFT,
+    });
+    // Rows 1..3 (items 3..9) are under the band; row 0 is above it.
+    assert_eq!(v(&ui), vec![3, 4, 5, 6, 7, 8, 9]);
+    // Double click activates.
+    let _ = ui.take_actions();
+    click(&mut ui, c0.x + 40, c0.y + 30);
+    click(&mut ui, c0.x + 40, c0.y + 30);
+    assert!(ui.take_actions().contains(&Action::Activated(ICONS, 0)));
+}

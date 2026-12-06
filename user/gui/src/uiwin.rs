@@ -164,9 +164,11 @@ impl UiWindow {
                 button,
                 buttons,
                 wheel,
+                modifiers,
                 ..
             } => {
                 self.pointer = (*x, *y);
+                self.ui.set_mods(ui_mods(*modifiers));
                 let e = match *kind {
                     pointer::MOVE => Event::Move {
                         x: *x,
@@ -291,4 +293,20 @@ pub fn run(
             return;
         }
     }
+}
+
+/// Window-server modifier bits as toolkit ones.
+fn ui_mods(m: u8) -> u8 {
+    use wsproto::modifiers as w;
+    let mut out = 0;
+    for (from, to) in [
+        (w::SHIFT, ui::mods::SHIFT),
+        (w::CTRL, ui::mods::CTRL),
+        (w::ALT, ui::mods::ALT),
+    ] {
+        if m & from != 0 {
+            out |= to;
+        }
+    }
+    out
 }

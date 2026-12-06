@@ -312,7 +312,8 @@ impl Widget for ListView {
                             // Keep the selection for a context menu or a
                             // drag of several rows.
                         } else {
-                            self.pick(i, 0);
+                            let m = cx.mods;
+                            self.pick(i, m);
                         }
                         cx.emit(Action::Selected(cx.id, i));
                         if clicks == 2 && b == button::LEFT {
