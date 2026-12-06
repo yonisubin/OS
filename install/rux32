@@ -5,7 +5,10 @@
 #   rux32            boot Rux32 (your disk: $RUX32_DATA/disk.img)
 #   rux32 run OPTS   boot with extra rux-emu options, for example
 #                    --hostfwd tcp:8080-:80 (host port 8080 to the guest's 80)
-#                    or --no-net, or --share DIR (DIR appears at /mnt/host)
+#                    or --no-net, or --share DIR (DIR appears at /mnt/host).
+#                    Host port 2222 goes to the guest's SSH server
+#                    (ssh -p 2222 user@localhost); RUX32_SSH_PORT changes
+#                    the port, 0 turns it off.
 #   rux32 test       boot a scratch copy in test mode and run the self-tests
 #   rux32 reset      replace your disk with a fresh one
 #   rux32 version    print the installed version
@@ -28,6 +31,11 @@ run | --*)
     mkdir -p "$DATA"
     [ -f "$DATA/disk.img" ] || cp "$FRESH_DISK" "$DATA/disk.img"
     echo "Rux32: starting (quit with Ctrl-A then X; type 'poweroff' to shut down)"
+    port="${RUX32_SSH_PORT:-2222}"
+    if [ "$port" != 0 ]; then
+        set -- --hostfwd "tcp:127.0.0.1:$port-:22" "$@"
+        echo "Rux32: ssh -p $port user@localhost logs in from this computer"
+    fi
     exec "$EMU" "$@" --disk "$DATA/disk.img" "$KERNEL"
     ;;
 test)

@@ -430,6 +430,39 @@ Tests:
   - Interoperability with OpenSSL covers the key schedule, so the RFC 8448 trace is not used.
   - guest: scenario `19-https.txt` (`@tls` steps, skipped when `openssl` is missing). xtask starts `openssl s_server -WWW` servers with the test PKI (`{{HTTPS}}`, `{{HTTPS_RSA}}`, `{{HTTPS_WRONG}}`) and serves the CA at `/testca.pem`. The steps check downloads with `--cacert` and `SSL_CERT_FILE`, `-k`, certificate-error exit codes, and `tlsinfo`. `@net` steps reach example.com only with `RUX32_NET_EXTERNAL=1`. The `tls_roots` selftest case parses the bundle and checks the ISRG roots' self-signatures.
 
+## T3: SSH (`crates/ssh`, `sshd`, `ssh`, `ssh-keygen`)
+
+- **The crate:** `no_std` + `alloc`, depends only on `crypto`, sans-I/O like `crates/tls`.
+  - `wire`: SSH data types (uint32, string, mpint, name-list) and base64. `drbg`: a ChaCha20 generator for padding and nonces.
+  - `transport::Transport` is the version exchange plus the binary packet protocol. It supports:
+    - key exchange `curve25519-sha256` (and the `@libssh.org` alias), with ssh-ed25519 host keys and key derivation per RFC 4253 §7.2;
+    - ciphers `chacha20-poly1305@openssh.com` (preferred), `aes256-gcm@openssh.com` and `aes128-gcm@openssh.com`;
+    - strict key exchange (`kex-strict-*-v00@openssh.com`): sequence numbers reset at NEWKEYS, and KEXINIT must come first;
+    - re-keying from either side; application messages are held while a key exchange runs;
+    - `ext-info` with `server-sig-algs`.
+  - `cipher`: OpenSSH's chacha20-poly1305 (one key for the length, one for the payload, the Poly1305 key from block 0) and AES-GCM with the length as associated data. Both AEADs leave the length field out of block alignment.
+  - `keys`:
+    - Ed25519 keys in the unencrypted `openssh-key-v1` PEM format, public key lines and `SHA256:` fingerprints;
+    - user keys `ssh-ed25519`, `rsa-sha2-256/512` (at least 1024 bits) and `ecdsa-sha2-nistp256/384` are verified;
+    - `authorized_keys` lines (options are skipped), and `known_hosts` with `[host]:port` names (hashed lines are ignored).
+  - `client::Client` and `server::Server` do user authentication (`none`, `password`, and `publickey` with query and signature; a disconnect after 6 failures) and `session` channels: 2 MiB windows, 32 KiB packets, `pty-req`, `shell`, `exec`, `env`, `window-change`, `signal`, `exit-status` and `exit-signal`. Port, agent and X11 forwarding, subsystems (sftp) and keyboard-interactive are refused.
+- **Programs:**
+  - `sshd [-p PORT] [-h KEY] [-d]` is an S1 service (`/etc/services.d/sshd.conf`). `/etc/rc` makes the host key with `ssh-keygen -A` on first boot.
+    - One process per connection. Passwords are checked with `users::check_password`, keys come from `~/.ssh/authorized_keys`, and root may log in only with a key. Unauthenticated connections close after 120 s.
+    - A session runs in a pseudo-terminal when the client asks for one (`setsid` + `TIOCSCTTY`), otherwise with pipes. Window changes reach the child as SIGWINCH, and the master is polled with a 50 ms timeout plus `wait4(WNOHANG)`, since the master reports no hangup.
+    - Logins go to utmp (`who`, `last`) and to syslog (facility `auth`).
+  - `ssh [-p PORT] [-i KEY] [-l USER] [-t|-T] [-q] [-o OPTION=VALUE] [user@]host [command]`:
+    - checks `~/.ssh/known_hosts`, asking on first use; a changed key is refused. `-o` accepts StrictHostKeyChecking, UserKnownHostsFile, BatchMode, Port, User and IdentityFile;
+    - authentication tries `none`, then `~/.ssh/id_ed25519` (or `-i`), then up to three passwords;
+    - interactive sessions use raw mode, pass on window changes and support the `~.` escape. The exit status is the remote one, or 255 on errors.
+  - `ssh-keygen` handles `-t ed25519 -f FILE -N '' -C COMMENT`, `-l` (fingerprint), `-y` (public from private) and `-A` (host keys). Passphrases are not supported.
+  - `script [-q] [-a] [-c CMD] [FILE]` records a session through a pseudo-terminal.
+- **From the host:** `cargo xtask run` and the `rux32` launcher forward host port 2222 to the guest's 22, so `ssh -p 2222 user@localhost` logs in (password `user`). `RUX32_SSH_PORT` changes the port; 0 turns it off. A busy port only skips the forward.
+- **Fixes found on the way:** `/proc/<pid>/fd` is now owned by the process's user (so `tty` works for normal users), and the exit path disables interrupts before a task becomes a zombie.
+- **Tests:**
+  - host (`cargo test -p ssh`): wire types, the cipher round trips, key formats and a key made by OpenSSH, fingerprints, `known_hosts` checks, and full in-memory sessions (key and password login, exec with exit status, window adjust, re-keying). Interop tests run the host's OpenSSH `ssh` against our server for every cipher, and our client against `sshd` when it is installed.
+  - guest: scenario `20-ssh.txt` covers the service, `ssh-keygen`, password and key logins over loopback, stdin through `exec`, exit status, `-t`, refused root passwords, a changed host key and `script`. Its `@ssh` steps run the host's `ssh` through the forward with a test key that xtask serves at `/testkey.pub` (`?ssh CMD => TEXT`, `{{SSH_FWD}}`). The `ssh_keys` selftest case checks key generation, PEM round trips, signatures and fingerprints in the guest.
+
 ## Source map
 
 | Path | Purpose |
@@ -464,6 +497,8 @@ Tests:
 | `crates/textkit` | Regex, hashes, DEFLATE/gzip, float maths (shared by programs) |
 | `crates/crypto` | Hashes, HMAC/HKDF, AEADs, X25519, Ed25519, RSA and ECDSA (P-256/P-384) verification |
 | `crates/tls` | TLS 1.3 client, X.509 parsing and chain verification |
+| `crates/ssh` | SSH-2 transport, keys, client and server |
+| `user/apps/src/bin/{sshd,ssh,ssh-keygen,script}.rs`, `user/apps/src/sshutil.rs` | SSH programs and their shared helpers |
 | `user/rootfs/etc/ssl/certs/ca-bundle.pem` | Trusted root certificates (Mozilla set) |
 | `tests/tls/mkcerts.sh` | Test PKI for the TLS host tests and scenario 19 |
 | `tests/utils/` | Golden tests for user programs (`cargo xtask utils-test`) |

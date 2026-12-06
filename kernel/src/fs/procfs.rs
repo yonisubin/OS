@@ -418,6 +418,12 @@ impl Inode for FdDir {
     fn stat(&self) -> abi::Stat {
         let mut s = dir_stat(0x40000 + self.0);
         s.mode = S_IFDIR | 0o500;
+        // Owned by the process's user, so it can read its own links.
+        if let Some(t) = task::find(self.0) {
+            let i = t.inner.lock();
+            s.uid = i.euid;
+            s.gid = i.egid;
+        }
         s
     }
 

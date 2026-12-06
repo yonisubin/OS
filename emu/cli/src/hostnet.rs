@@ -64,7 +64,14 @@ impl HostBackend {
     pub fn new(forwards: &[(SocketAddr, u16)]) -> Result<HostBackend, String> {
         let (tx, rx) = channel();
         for &(addr, guest_port) in forwards {
-            let l = TcpListener::bind(addr).map_err(|e| format!("--hostfwd {addr}: {e}"))?;
+            // A port already in use only loses that forward.
+            let l = match TcpListener::bind(addr) {
+                Ok(l) => l,
+                Err(e) => {
+                    eprintln!("rux-emu: --hostfwd {addr}: {e} (forward skipped)");
+                    continue;
+                }
+            };
             let tx = tx.clone();
             thread::spawn(move || {
                 // Forwarded flows get ids from the top of the range.

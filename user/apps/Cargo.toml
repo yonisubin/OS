@@ -13,4 +13,5 @@ rxc = { path = "../../crates/rxc" }
 textkit = { path = "../../crates/textkit" }
 crypto = { path = "../../crates/crypto" }
 tls = { path = "../../crates/tls" }
+ssh = { path = "../../crates/ssh" }
 netproto = { package = "net", path = "../../crates/net" }

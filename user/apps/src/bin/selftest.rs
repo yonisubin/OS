@@ -734,6 +734,25 @@ fn tls_roots() -> Result<(), String> {
     Ok(())
 }
 
+fn ssh_keys() -> Result<(), String> {
+    use ssh::keys::{parse_public_line, Ed25519Key};
+    let mut seed = [0u8; 32];
+    ulib::rand::fill(&mut seed);
+    let key = Ed25519Key::from_seed(seed, "selftest");
+    let pem = key.to_pem(0x1234_5678);
+    let back = Ed25519Key::from_pem(&pem).map_err(|e| format!("pem: {e}"))?;
+    check(back.public_blob() == key.public_blob(), "PEM round trip")?;
+    let (public, comment) =
+        parse_public_line(&key.public_line()).ok_or("public line does not parse")?;
+    check(comment == "selftest", "comment")?;
+    let sig = back.sign(b"rux32");
+    check(public.verify(b"rux32", &sig), "signature")?;
+    check(!public.verify(b"rux33", &sig), "signature over other data")?;
+    let fp = public.fingerprint();
+    check(fp.starts_with("SHA256:") && fp.len() == 50, &fp)?;
+    Ok(())
+}
+
 const TESTS: &[Test] = &[
     ("files", files),
     ("directories", directories),
@@ -752,6 +771,7 @@ const TESTS: &[Test] = &[
     ("time_and_sleep", time_and_sleep),
     ("cryptography", cryptography),
     ("tls_roots", tls_roots),
+    ("ssh_keys", ssh_keys),
     ("stress_processes", stress_processes),
     ("stress_files", stress_files),
 ];

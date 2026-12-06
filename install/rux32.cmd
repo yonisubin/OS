@@ -13,8 +13,8 @@ if "%CMD%"=="" set "CMD=run"
 if /i "%CMD%"=="run" (
   if not exist "%DATA%" mkdir "%DATA%"
   if not exist "%DATA%\disk.img" copy /y "%HERE%share\disk.img" "%DATA%\disk.img" >nul
-  echo Rux32: starting ^(type 'poweroff' to shut down^)
-  "%HERE%bin\rux-emu.exe" --disk "%DATA%\disk.img" "%HERE%share\kernel.elf"
+  echo Rux32: starting ^(type 'poweroff' to shut down; ssh -p 2222 user@localhost logs in^)
+  "%HERE%bin\rux-emu.exe" --hostfwd tcp:127.0.0.1:2222-:22 --disk "%DATA%\disk.img" "%HERE%share\kernel.elf"
   exit /b %errorlevel%
 )
 if /i "%CMD%"=="test" (

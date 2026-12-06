@@ -10,6 +10,7 @@ pub mod http;
 pub mod initctl;
 pub mod lineedit;
 pub mod shutil;
+pub mod sshutil;
 pub mod syslog;
 pub mod textbuf;
 pub mod users;

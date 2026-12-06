@@ -26,3 +26,6 @@ fi
 # tag "host") appears at /mnt/host.
 mkdir -p /mnt/host
 mount -t 9p host /mnt/host 2>/dev/null || rmdir /mnt/host 2>/dev/null
+
+# The SSH host key, created on first boot (sshd starts after this).
+[ -f /etc/ssh/ssh_host_ed25519_key ] || ssh-keygen -A > /dev/null

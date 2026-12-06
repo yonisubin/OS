@@ -49,6 +49,7 @@ rux32          # boot (your disk is kept in ~/.rux32); the guest has internet
 rux32 test     # run the self-tests
 rux32 run --hostfwd tcp:8080-:80   # also forward host port 8080 to the guest
 rux32 run --share ~/stuff          # share a folder (at /mnt/host inside)
+ssh -p 2222 user@localhost         # log in over SSH while it runs (password: user)
 ```
 
 ```powershell
@@ -90,6 +91,7 @@ cargo xtask run --gui    # with a display: QEMU opens a window with the desktop
 cargo xtask run --fresh  # start from a new disk image
 cargo xtask run --ram    # no disk: root file system in RAM
 cargo xtask run --share ~/stuff   # the folder appears in Rux32 at /mnt/host
+ssh -p 2222 user@localhost        # from another terminal: SSH into the running guest
 cargo xtask test         # all tests (host, in-kernel, boot self-tests, shell scenarios, desktop)
 cargo xtask gui-test     # only the graphical desktop test (rux-emu with a display)
 cargo xtask image        # (re)create target/rux32/disk.img
@@ -141,6 +143,7 @@ logger hello; tail /var/log/messages       # the system log
 wget http://example.com/   # real internet
 curl -I https://example.com/  # HTTPS with TLS 1.3 (-k skips the certificate check)
 tlsinfo example.com        # TLS connection and certificate details
+ssh-keygen -t ed25519; ssh user@localhost  # SSH client and server
 cd /tmp; echo 'fn main() { println!("{}", 6 * 7); }' > a.rs; rxc a.rs && ./a
 poweroff
 ```
@@ -150,7 +153,7 @@ poweroff
 | Path | Contents |
 |---|---|
 | `kernel/` | The kernel |
-| `crates/` | `no_std` libraries shared by the kernel, user space and host tools: `abi`, `elf`, `fdt`, `buddy`, `ext2`, `net` (TCP/IP stack), `textkit`, and for the GUI `gfx`, `wsproto`, `vt` |
+| `crates/` | `no_std` libraries shared by the kernel, user space and host tools: `abi`, `elf`, `fdt`, `buddy`, `ext2`, `net` (TCP/IP stack), `textkit`, `crypto`, `tls`, `ssh`, and for the GUI `gfx`, `wsproto`, `vt` |
 | `user/ulib`, `user/apps` | User runtime library and programs |
 | `user/gui` | GUI toolkit, the window server `wsd`, the desktop and graphical applications |
 | `user/rootfs/` | Files copied into the root file system (`/etc/...`) |
