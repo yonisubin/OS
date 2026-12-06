@@ -22,6 +22,11 @@ const CELL_H: i32 = 84;
 const START_W: i32 = 92;
 const TASK_W: i32 = 160;
 const MENU_ROW: i32 = 34;
+/// Workspace pager cell width.
+const PAGER_W: i32 = 36;
+/// `panel_hit` codes for the start button and the pager cells.
+const HIT_START: usize = usize::MAX;
+const HIT_PAGER: usize = usize::MAX - 16;
 
 struct Desktop {
     apps: Vec<&'static App>,
@@ -35,6 +40,9 @@ struct Desktop {
     panel_hover: Option<usize>,
     clock: String,
     width: i32,
+    /// Workspace shown and how many there are.
+    workspace: u8,
+    workspaces: u8,
 }
 
 fn clock_text() -> String {
@@ -99,22 +107,57 @@ impl Desktop {
         self.wall.present_all();
     }
 
+    /// Windows on the current workspace (the task buttons).
+    fn tasks(&self) -> Vec<WindowInfo> {
+        self.windows
+            .iter()
+            .filter(|w| w.workspace == self.workspace)
+            .cloned()
+            .collect()
+    }
+
+    fn clock_w(&self) -> i32 {
+        SANS_BOLD.width(&self.clock) as i32 + 24
+    }
+
+    fn pager_rect(&self, i: usize) -> Rect {
+        let n = self.workspaces as i32;
+        let x0 = self.panel.width as i32 - self.clock_w() - n * (PAGER_W + 2) - 4;
+        Rect::new(x0 + i as i32 * (PAGER_W + 2), 6, PAGER_W, PANEL_H - 12)
+    }
+
+    /// Task buttons share the space between the start button and the
+    /// pager, narrowing when there are many.
     fn task_rect(&self, i: usize) -> Rect {
-        Rect::new(
-            START_W + 12 + i as i32 * (TASK_W + 6),
-            4,
-            TASK_W,
-            PANEL_H - 8,
-        )
+        let n = self
+            .windows
+            .iter()
+            .filter(|w| w.workspace == self.workspace)
+            .count()
+            .max(1) as i32;
+        let x0 = START_W + 12;
+        let avail = self.pager_rect(0).x - 6 - x0;
+        let w = (avail / n - 6).clamp(40, TASK_W);
+        Rect::new(x0 + i as i32 * (w + 6), 4, w, PANEL_H - 8)
     }
 
     fn draw_panel(&mut self) {
         let (w, h) = (self.panel.width as i32, self.panel.height as i32);
         let menu_open = self.menu.is_some();
         let hover = self.panel_hover;
-        let windows = self.windows.clone();
+        let windows = self.tasks();
         let clock = self.clock.clone();
         let rects: Vec<Rect> = (0..windows.len()).map(|i| self.task_rect(i)).collect();
+        let pager: Vec<Rect> = (0..self.workspaces as usize)
+            .map(|i| self.pager_rect(i))
+            .collect();
+        let all = self.windows.clone();
+        let task_end = pager.first().map_or(w - self.clock_w(), |p| p.x - 6);
+        let (cur, sw, sh) = (
+            self.workspace as usize,
+            self.width.max(1),
+            self.wall.height as i32 + PANEL_H,
+        );
         let mut c = self.panel.canvas();
         c.fill_gradient(
             Rect::new(0, 0, w, h),
@@ -126,7 +169,7 @@ impl Desktop {
         let sb = Rect::new(6, 4, START_W, h - 8);
         let bg = if menu_open {
             ACCENT
-        } else if hover == Some(usize::MAX) {
+        } else if hover == Some(HIT_START) {
             rgb(0x3a, 0x45, 0x58)
         } else {
             rgb(0x2c, 0x35, 0x45)
@@ -144,11 +187,36 @@ impl Desktop {
             "Rux32",
             rgb(0xff, 0xff, 0xff),
         );
+        // Workspace pager: each cell shows its windows in miniature.
+        for (i, &pr) in pager.iter().enumerate() {
+            let bg = if i == cur {
+                rgb(0x3b, 0x5b, 0x96)
+            } else if hover == Some(HIT_PAGER + i) {
+                rgb(0x34, 0x3e, 0x50)
+            } else {
+                rgb(0x26, 0x2e, 0x3c)
+            };
+            c.fill_rect(pr, bg);
+            c.stroke_rect(pr, rgb(0x4a, 0x55, 0x68));
+            for win in all
+                .iter()
+                .filter(|x| x.workspace as usize == i && !x.minimized)
+            {
+                let mr = Rect::new(
+                    pr.x + 1 + win.x * (pr.w - 2) / sw,
+                    pr.y + 1 + win.y * (pr.h - 2) / sh,
+                    (win.w as i32 * (pr.w - 2) / sw).max(2),
+                    (win.h as i32 * (pr.h - 2) / sh).max(2),
+                )
+                .intersect(&pr.inset(1));
+                c.fill_rect(mr, rgb(0x93, 0xa3, 0xb8));
+                c.stroke_rect(mr, rgb(0xd6, 0xde, 0xe8));
+            }
+        }
         // Open windows.
-        let clock_w = SANS_BOLD.width(&clock) as i32 + 24;
         for (i, win) in windows.iter().enumerate() {
             let r = rects[i];
-            if r.right() > w - clock_w {
+            if r.right() > task_end {
                 break;
             }
             let bg = if win.focused && !win.minimized {
@@ -203,9 +271,13 @@ impl Desktop {
 
     fn panel_hit(&self, x: i32, y: i32) -> Option<usize> {
         if Rect::new(6, 4, START_W, PANEL_H - 8).contains(x, y) {
-            return Some(usize::MAX);
+            return Some(HIT_START);
         }
-        (0..self.windows.len()).find(|&i| self.task_rect(i).contains(x, y))
+        if let Some(i) = (0..self.workspaces as usize).find(|&i| self.pager_rect(i).contains(x, y))
+        {
+            return Some(HIT_PAGER + i);
+        }
+        (0..self.tasks().len()).find(|&i| self.task_rect(i).contains(x, y))
     }
 
     fn open_menu(&mut self, d: &mut Display) {
@@ -266,6 +338,13 @@ impl Desktop {
             Msg::WindowList { windows } => {
                 self.windows = windows;
                 self.draw_panel();
+            }
+            Msg::Workspace { current, count } => {
+                if (current, count) != (self.workspace, self.workspaces) {
+                    self.workspace = current;
+                    self.workspaces = count.min(9);
+                    self.draw_panel();
+                }
             }
             Msg::Hotkey { code, .. } => match code {
                 key::LEFTMETA => self.open_menu(d),
@@ -339,9 +418,14 @@ impl Desktop {
                     }
                 }
                 pointer::DOWN if b == button::LEFT => match self.panel_hit(x, y) {
-                    Some(usize::MAX) => self.open_menu(d),
+                    Some(HIT_START) => self.open_menu(d),
+                    Some(i) if i >= HIT_PAGER => {
+                        let ws = (i - HIT_PAGER) as u8;
+                        let _ = d.send(&Msg::SetWorkspace { ws, wid: 0 });
+                    }
                     Some(i) => {
-                        let w = &self.windows[i];
+                        let tasks = self.tasks();
+                        let w = &tasks[i];
                         let msg = if w.focused && !w.minimized {
                             Msg::Minimize { wid: w.wid }
                         } else {
@@ -421,8 +505,9 @@ pub fn main() -> i32 {
         panel_hover: None,
         clock: clock_text(),
         width: w as i32,
+        workspace: 0,
+        workspaces: wsproto::WORKSPACES,
     };
-    let _ = desk.width;
     desk.draw_wall();
     desk.draw_panel();
     if !env::args().iter().any(|a| a == "--no-terminal") {

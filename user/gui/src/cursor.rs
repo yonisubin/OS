@@ -195,6 +195,15 @@ pub fn image(shape: u8) -> CursorImage {
             }
         }
         RESIZE_DIAG => art(&ART_RESIZE_DIAG, (7, 7)),
+        RESIZE_DIAG2 => {
+            // The diagonal arrow mirrored left to right.
+            let mut d = art(&ART_RESIZE_DIAG, (7, 7));
+            for row in d.pixels.chunks_mut(d.width as usize) {
+                row.reverse();
+            }
+            d.hot_x = d.width - 1 - d.hot_x;
+            d
+        }
         BUSY => art(&ART_BUSY, (6, 8)),
         MOVE => art(&ART_MOVE, (8, 7)),
         CROSSHAIR => art(&ART_CROSS, (6, 6)),

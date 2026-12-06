@@ -13,6 +13,7 @@ pub mod apps;
 pub mod conn;
 pub mod cursor;
 pub mod dialogs;
+pub mod overlay;
 pub mod theme;
 pub mod uiwin;
 pub mod widgets;

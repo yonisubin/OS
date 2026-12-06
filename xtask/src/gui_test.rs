@@ -9,6 +9,9 @@
 //! - starts the widget gallery: types into a text field, opens a modal
 //!   dialog with a shortcut and answers it from the keyboard, then copies
 //!   the field's text and reads the clipboard back with `clip -o`;
+//! - snaps the gallery to the left half with Super+Left, switches to
+//!   workspace 2 and back with Ctrl+Alt+arrows, restores it with
+//!   Super+Down, checked with `wmctl`;
 //! - checks the final screenshot for the panel, a terminal and the window.
 
 use crate::{check, fail, out_dir, root};
@@ -43,6 +46,26 @@ const SCRIPT: &str = "\
 11150 key 46 1
 11200 key 46 0
 11250 key 29 0
+20000 key 125 1
+20050 key 105 1
+20100 key 105 0
+20150 key 125 0
+32000 key 29 1
+32050 key 56 1
+32100 key 106 1
+32150 key 106 0
+32200 key 56 0
+32250 key 29 0
+56000 key 29 1
+56050 key 56 1
+56100 key 105 1
+56150 key 105 0
+56200 key 56 0
+56250 key 29 0
+64000 key 125 1
+64050 key 108 1
+64100 key 108 0
+64150 key 125 0
 ";
 
 struct Guest {
@@ -213,6 +236,22 @@ pub fn run(kernel: &std::path::Path, files: &[(String, u16, Vec<u8>)]) {
             "text copied with Ctrl+C reaches the clipboard (clip -o)",
             &mut failures,
         );
+        // Super+Left (script, 20 s after the gallery started): the left
+        // half of the 640x444 work area (as wide as the gallery's minimum).
+        let ok = g.poll("wmctl\n", "1,29 360x414 focused Widget Gallery", 40);
+        step(
+            ok,
+            "Super+Left snaps a window to the left half",
+            &mut failures,
+        );
+        // Ctrl+Alt+Right at 32 s, Ctrl+Alt+Left at 56 s.
+        let ok = g.poll("wmctl\n", "workspace 2/4", 40);
+        step(ok, "Ctrl+Alt+Right switches workspace", &mut failures);
+        let ok = g.poll("wmctl\n", "workspace 1/4", 50);
+        step(ok, "Ctrl+Alt+Left switches back", &mut failures);
+        // Super+Down at 64 s restores the snapped window.
+        let ok = g.poll("wmctl\n", "119,63 520x380 focused Widget Gallery", 40);
+        step(ok, "Super+Down restores it", &mut failures);
         std::thread::sleep(Duration::from_secs(3));
     }
     g.send("poweroff\n");
