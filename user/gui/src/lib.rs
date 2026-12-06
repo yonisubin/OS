@@ -11,8 +11,10 @@ extern crate alloc;
 
 pub mod apps;
 pub mod assoc;
+pub mod config;
 pub mod conn;
 pub mod cursor;
+pub mod deco;
 pub mod dialogs;
 pub mod filechooser;
 pub mod fileops;
@@ -23,8 +25,10 @@ pub mod widgets;
 
 use crate::conn::UnixStream;
 use alloc::collections::VecDeque;
+use alloc::format;
 use alloc::rc::Rc;
 use alloc::string::String;
+use alloc::vec;
 use alloc::vec::Vec;
 use gfx::{Canvas, Rect};
 use ulib::shm::SharedMem;
@@ -519,6 +523,82 @@ pub fn reap_children() {
             break;
         }
     }
+}
+
+/// Runs a program to completion with its standard output and error
+/// captured; returns (exit code, output). Code 127 if it cannot start.
+pub fn run_capture(name: &str, args: &[&str]) -> (i32, String) {
+    let Some(path) = ulib::process::find_in_path(name) else {
+        return (127, format!("{name}: not found"));
+    };
+    let Ok([r, w]) = sys::pipe() else {
+        return (127, String::from("cannot make a pipe"));
+    };
+    let pid = match sys::fork() {
+        Ok(0) => {
+            let _ = sys::close(r);
+            let _ = sys::dup2(w, 1);
+            let _ = sys::dup2(w, 2);
+            let _ = sys::close(w);
+            let mut argv: Vec<&str> = vec![&path];
+            argv.extend_from_slice(args);
+            let _ = ulib::process::exec(&path, &argv);
+            sys::exit(127);
+        }
+        Ok(pid) => pid,
+        Err(e) => {
+            let _ = sys::close(r);
+            let _ = sys::close(w);
+            return (127, format!("{e}"));
+        }
+    };
+    let _ = sys::close(w);
+    let mut out = Vec::new();
+    let mut buf = [0u8; 1024];
+    while let Ok(n) = sys::read(r, &mut buf) {
+        if n == 0 {
+            break;
+        }
+        out.extend_from_slice(&buf[..n]);
+    }
+    let _ = sys::close(r);
+    let code = ulib::process::wait(pid).map_or(127, ulib::process::status_code);
+    (code, String::from_utf8_lossy(&out).into_owned())
+}
+
+/// Facts about the system for About boxes: (label, value).
+pub fn system_info() -> Vec<(&'static str, String)> {
+    let mut v = Vec::new();
+    if let Ok(u) = sys::uname() {
+        let s = |b: &[u8]| {
+            String::from_utf8_lossy(&b[..b.iter().position(|&c| c == 0).unwrap_or(b.len())])
+                .into_owned()
+        };
+        v.push(("System", format!("{} {}", s(&u.sysname), s(&u.release))));
+        v.push(("Machine", s(&u.machine)));
+        v.push(("Host name", s(&u.nodename)));
+    }
+    if let Ok(i) = sys::sysinfo() {
+        let mb = |x: u32| (x as u64 * i.mem_unit as u64) >> 20;
+        v.push((
+            "Memory",
+            format!("{} MiB free of {} MiB", mb(i.freeram), mb(i.totalram)),
+        ));
+        v.push((
+            "Uptime",
+            format!(
+                "{}:{:02}:{:02}",
+                i.uptime / 3600,
+                i.uptime / 60 % 60,
+                i.uptime % 60
+            ),
+        ));
+        v.push(("Processes", format!("{}", i.procs)));
+    }
+    if let Ok(fb) = ulib::fb::Framebuffer::open() {
+        v.push(("Display", format!("{}x{}, 32-bit", fb.width(), fb.height())));
+    }
+    v
 }
 
 /// Milliseconds since boot.

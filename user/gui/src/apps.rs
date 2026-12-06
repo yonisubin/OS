@@ -38,6 +38,7 @@ pub enum Icon {
     Life,
     About,
     Gallery,
+    Settings,
 }
 
 impl Icon {
@@ -50,6 +51,7 @@ impl Icon {
             "viewer" => Icon::Viewer,
             "life" => Icon::Life,
             "gallery" => Icon::Gallery,
+            "settings" => Icon::Settings,
             _ => Icon::About,
         }
     }
@@ -230,6 +232,20 @@ pub fn draw_icon(c: &mut Canvas, icon: Icon, r: Rect) {
                 u(3),
                 rgb(0xa7, 0x8b, 0xfa),
             );
+        }
+        Icon::Settings => {
+            c.fill_round_rect(r, rad, rgb(0x47, 0x55, 0x69));
+            // Three sliders with knobs at different places.
+            let track = rgb(0xcb, 0xd5, 0xe1);
+            for (i, k) in [(0, 26), (1, 12), (2, 32)] {
+                let y = r.y + u(12) + i * u(12);
+                c.fill_rect(Rect::new(r.x + u(8), y, u(32), u(2).max(1)), track);
+                c.fill_round_rect(
+                    Rect::new(r.x + u(k) - u(4) + u(4), y - u(4), u(9), u(9)),
+                    u(4),
+                    rgb(0xf5, 0x9e, 0x0b),
+                );
+            }
         }
     }
 }

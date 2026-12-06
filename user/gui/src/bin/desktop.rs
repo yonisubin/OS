@@ -9,11 +9,13 @@ extern crate alloc;
 
 use abi::input::key;
 use gfx::font::{SANS, SANS_BOLD, SANS_LARGE};
+use gfx::Surface;
 use gfx::{rgb, Rect};
 use gui::apps::{self, draw_icon, App, Icon};
 use gui::theme::*;
 use gui::widgets::ClickTracker;
 use gui::{flags, Display, Msg, Window};
+use ui::config::{mix, Appearance};
 use ulib::prelude::*;
 use wsproto::{button, pointer, WindowInfo};
 
@@ -46,11 +48,38 @@ struct Desktop {
     /// Workspace shown and how many there are.
     workspace: u8,
     workspaces: u8,
+    /// Settings, and the wallpaper picture scaled to the wall (with its path).
+    look: Appearance,
+    wallpaper: Option<(String, Surface)>,
 }
 
-fn clock_text() -> String {
-    let (_, _, _, h, m, _, _) = ulib::time::civil(ulib::time::now());
-    format!("{h:02}:{m:02}")
+fn clock_text(look: &Appearance) -> String {
+    let (_, _, _, h, m, s, _) = ulib::time::civil(ulib::time::now());
+    look.clock(h, m, s)
+}
+
+/// A picture scaled to cover `w` x `h` (cropping what sticks out).
+fn load_wallpaper(path: &str, w: u32, h: u32) -> Option<Surface> {
+    let img = gfx::image::decode(&fs::read(path).ok()?).ok()?;
+    if img.width == 0 || img.height == 0 {
+        return None;
+    }
+    // Scale by the larger ratio so no edge is left uncovered.
+    let (sw, sh) = (img.width as u64, img.height as u64);
+    let (dw, dh) = if w as u64 * sh > h as u64 * sw {
+        (w as u64, sh * w as u64 / sw)
+    } else {
+        (sw * h as u64 / sh, h as u64)
+    };
+    let mut out = Surface::new(w, h, 0);
+    let dst = Rect::new(
+        (w as i32 - dw as i32) / 2,
+        (h as i32 - dh as i32) / 2,
+        dw as i32,
+        dh as i32,
+    );
+    out.canvas().blit_scaled(&img.view(), dst);
+    Some(out)
 }
 
 fn launch(app: &App) {
@@ -142,20 +171,50 @@ impl Desktop {
         }
     }
 
+    /// Applies changed settings.
+    fn reload_settings(&mut self) {
+        self.look = gui::config::appearance();
+        let path = self.look.wallpaper.clone();
+        if path.is_empty() {
+            self.wallpaper = None;
+        } else if self.wallpaper.as_ref().map(|w| &w.0) != Some(&path) {
+            let (w, h) = (self.wall.width, self.wall.height);
+            self.wallpaper = load_wallpaper(&path, w, h).map(|s| (path, s));
+        }
+        if !self.look.show_icons {
+            self.selected_icon = None;
+        }
+        self.clock = clock_text(&self.look);
+        self.draw_wall();
+        self.draw_panel();
+    }
+
     fn draw_wall(&mut self) {
         let (w, h) = (self.wall.width as i32, self.wall.height as i32);
-        let apps = self.wall_icons();
+        let apps = if self.look.show_icons {
+            self.wall_icons()
+        } else {
+            Vec::new()
+        };
         let sel = self.selected_icon;
         let rects: Vec<Rect> = (0..apps.len()).map(|i| self.icon_rect(i)).collect();
+        let (top, bottom) = self.look.backdrop;
+        let picture = self.wallpaper.as_ref().map(|w| &w.1);
         let mut c = self.wall.canvas();
-        c.fill_gradient(Rect::new(0, 0, w, h), DESKTOP_TOP, DESKTOP_BOTTOM);
-        // Watermark.
-        let t = "Rux32";
-        let tw = SANS_LARGE.width(t) as i32;
-        c.text(SANS_LARGE, w - tw - 24, h - 56, t, rgb(0x5d, 0x7b, 0xb0));
-        let sub = "a UNIX-like OS in Rust for RISC-V";
-        let sw = SANS.width(sub) as i32;
-        c.text(SANS, w - sw - 24, h - 30, sub, rgb(0x4a, 0x63, 0x92));
+        match picture {
+            Some(p) => c.blit(&p.view(), 0, 0),
+            None => {
+                c.fill_gradient(Rect::new(0, 0, w, h), top, bottom);
+                // Watermark, in a lighter shade of the background.
+                let t = "Rux32";
+                let tw = SANS_LARGE.width(t) as i32;
+                let white = rgb(0xff, 0xff, 0xff);
+                c.text(SANS_LARGE, w - tw - 24, h - 56, t, mix(bottom, white, 110));
+                let sub = "a UNIX-like OS in Rust for RISC-V";
+                let sw = SANS.width(sub) as i32;
+                c.text(SANS, w - sw - 24, h - 30, sub, mix(bottom, white, 80));
+            }
+        }
         for (i, (name, icon)) in apps.iter().enumerate() {
             let cell = rects[i];
             if sel == Some(i) {
@@ -375,6 +434,7 @@ impl Desktop {
 
     fn draw_menu(&mut self) {
         let apps = self.apps.clone();
+        let deco = gui::deco::Deco::from_appearance(&self.look);
         let hover = self.menu_hover;
         let Some(m) = self.menu.as_mut() else { return };
         let (w, h) = (m.width as i32, m.height as i32);
@@ -383,10 +443,10 @@ impl Desktop {
         c.fill_rect(Rect::new(1, 1, w - 2, h - 2), PANEL_BG);
         c.fill_gradient(
             Rect::new(1, 1, w - 2, 40),
-            TITLE_ACTIVE_TOP,
-            TITLE_ACTIVE_BOTTOM,
+            deco.active_top,
+            deco.active_bottom,
         );
-        c.text(SANS_BOLD, 14, 13, "Applications", TEXT_ON_ACCENT);
+        c.text(SANS_BOLD, 14, 13, "Applications", deco.text_active);
         for (i, app) in apps.iter().enumerate() {
             let row = Rect::new(5, 44 + i as i32 * MENU_ROW, w - 10, MENU_ROW);
             let fg = if hover == Some(i) {
@@ -415,6 +475,7 @@ impl Desktop {
                 self.windows = windows;
                 self.draw_panel();
             }
+            Msg::ConfigChanged => self.reload_settings(),
             Msg::Workspace { current, count } => {
                 if (current, count) != (self.workspace, self.workspaces) {
                     self.workspace = current;
@@ -524,7 +585,11 @@ impl Desktop {
                 if self.menu.take().is_some() {
                     self.draw_panel();
                 }
-                let n = self.apps.len() + self.files.len();
+                let n = if self.look.show_icons {
+                    self.apps.len() + self.files.len()
+                } else {
+                    0
+                };
                 let hit = (0..n).find(|&i| self.icon_rect(i).contains(x, y));
                 let double = b == button::LEFT && self.icon_clicks.press(x, y);
                 if hit != self.selected_icon {
@@ -586,13 +651,14 @@ pub fn main() -> i32 {
         icon_clicks: ClickTracker::default(),
         windows: Vec::new(),
         panel_hover: None,
-        clock: clock_text(),
+        clock: String::new(),
         width: w as i32,
         workspace: 0,
         workspaces: wsproto::WORKSPACES,
+        look: Appearance::default(),
+        wallpaper: None,
     };
-    desk.draw_wall();
-    desk.draw_panel();
+    desk.reload_settings();
     if !env::args().iter().any(|a| a == "--no-terminal") {
         if let Some(app) = desk.apps.iter().find(|a| a.path == "/bin/term") {
             launch(app);
@@ -607,7 +673,7 @@ pub fn main() -> i32 {
             return 0;
         }
         {
-            let now = clock_text();
+            let now = clock_text(&desk.look);
             if now != desk.clock {
                 desk.clock = now;
                 desk.draw_panel();

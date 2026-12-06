@@ -61,6 +61,7 @@ impl UiWindow {
         parent: u32,
         mut ui: Ui,
     ) -> SysResult<UiWindow> {
+        apply_settings(&mut ui);
         let pref = ui.preferred_size();
         let w = if w == 0 { pref.w.max(120) as u32 } else { w };
         let h = if h == 0 { pref.h.max(40) as u32 } else { h };
@@ -85,6 +86,12 @@ impl UiWindow {
 
     /// Handles a message; returns false if it was for another window.
     pub fn handle(&mut self, m: &Msg) -> bool {
+        // Settings changed: every window follows (so not consumed).
+        if let Msg::ConfigChanged = m {
+            apply_settings(&mut self.ui);
+            self.frame_pending = false;
+            return false;
+        }
         // Clipboard answers are matched by serial, not window.
         if let Msg::ClipData {
             serial,
@@ -309,4 +316,14 @@ fn ui_mods(m: u8) -> u8 {
         }
     }
     out
+}
+
+/// The desktop settings' theme and double-click time for a tree.
+pub fn apply_settings(ui: &mut Ui) {
+    let a = crate::config::appearance();
+    ui.double_click_ms = a.double_click_ms as u64;
+    let t = a.theme();
+    if ui.theme != t {
+        ui.set_theme(t);
+    }
 }

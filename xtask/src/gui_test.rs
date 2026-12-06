@@ -15,6 +15,8 @@
 //! - asks `open -l` which application opens a text file, then in the file
 //!   manager selects all (Ctrl+A), copies and pastes in the same folder
 //!   (a numbered copy), and moves both files to the Trash (Delete);
+//! - opens Settings, closes it with Alt+F4, and sets a green accent with
+//!   `settings -s`, which every window must pick up at once;
 //! - checks the final screenshot for the panel, a terminal and the window.
 
 use crate::{check, fail, out_dir, root};
@@ -90,6 +92,11 @@ const SCRIPT: &str = "\
 22050 key 62 1
 22100 key 62 0
 22150 key 56 0
+0 wait settings: ready
+6000 key 56 1
+6050 key 62 1
+6100 key 62 0
+6150 key 56 0
 ";
 
 struct Guest {
@@ -296,7 +303,20 @@ pub fn run(kernel: &std::path::Path, files: &[(String, u16, Vec<u8>)]) {
             40,
         );
         step(ok, "Delete moves the files to the Trash", &mut failures);
+        // Files closes at 22 s; then Settings opens and closes (Alt+F4).
+        std::thread::sleep(Duration::from_secs(8));
+        let from = g.len();
+        g.send("settings &\n");
+        let ok = g.wait(from, "settings: ready", 60);
+        step(ok, "Settings starts", &mut failures);
         std::thread::sleep(Duration::from_secs(10));
+        let ok = g.poll(
+            "settings -s appearance accent '#16a34a'; settings -g appearance accent | tr a-f A-F\n",
+            "#16A34A",
+            30,
+        );
+        step(ok, "settings -s saves a setting", &mut failures);
+        std::thread::sleep(Duration::from_secs(5));
     }
     g.send("poweroff\n");
     let t0 = Instant::now();
@@ -329,6 +349,16 @@ pub fn run(kernel: &std::path::Path, files: &[(String, u16, Vec<u8>)]) {
             step(
                 count(px, (0xf4, 0xf5, 0xf7)) > 20_000,
                 "screenshot: About window",
+                &mut failures,
+            );
+            // The focused window's title bar follows the green accent.
+            let green = px
+                .chunks_exact(3)
+                .filter(|p| p[1] as i32 > p[0] as i32 + 70 && p[1] as i32 > p[2] as i32 + 50)
+                .count();
+            step(
+                green > 5_000,
+                "screenshot: windows follow the new accent colour",
                 &mut failures,
             );
             println!("gui test: screenshot {}", shot.display());

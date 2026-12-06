@@ -104,9 +104,29 @@ pub fn input(
     prompt: &str,
     initial: &str,
 ) -> Option<String> {
+    ask(d, owner, title, prompt, TextField::new(initial))
+}
+
+/// Asks for a password (the text is hidden); None if cancelled.
+pub fn password(
+    d: &mut Display,
+    owner: &mut UiWindow,
+    title: &str,
+    prompt: &str,
+) -> Option<String> {
+    ask(d, owner, title, prompt, TextField::new("").password())
+}
+
+fn ask(
+    d: &mut Display,
+    owner: &mut UiWindow,
+    title: &str,
+    prompt: &str,
+    field: TextField,
+) -> Option<String> {
     let root = column([
         anon(Label::new(prompt)),
-        node(INPUT, TextField::new(initial)),
+        node(INPUT, field),
         button_row(&["Cancel", "OK"]),
     ])
     .spacing(10)
