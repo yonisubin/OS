@@ -1,15 +1,34 @@
 //! The installed graphical applications and their icons.
 
+use alloc::string::String;
+use alloc::vec::Vec;
 use gfx::font::{MONO, SANS_BOLD};
 use gfx::{rgb, Canvas, Rect};
 
+/// An installed application, from `/usr/share/applications/*.app`:
+///
+/// ```text
+/// [Application]
+/// Name=Text Editor
+/// Exec=/bin/textpad
+/// Icon=editor
+/// Types=text/plain .txt .md
+/// ```
+///
+/// `Types` lists file name extensions and classes (`inode/directory`,
+/// `application/x-executable`, `text/plain`) the program opens. Files are
+/// read in name order, which is the menu order.
+#[derive(Clone, Debug)]
 pub struct App {
-    pub name: &'static str,
-    pub path: &'static str,
+    /// The file name without its number and extension ("textpad").
+    pub id: String,
+    pub name: String,
+    pub path: String,
     pub icon: Icon,
+    pub types: Vec<String>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Icon {
     Terminal,
     Files,
@@ -21,52 +40,70 @@ pub enum Icon {
     Gallery,
 }
 
-pub const APPS: &[App] = &[
-    App {
-        name: "Terminal",
-        path: "/bin/term",
-        icon: Icon::Terminal,
-    },
-    App {
-        name: "Files",
-        path: "/bin/files",
-        icon: Icon::Files,
-    },
-    App {
-        name: "Text Editor",
-        path: "/bin/textpad",
-        icon: Icon::Editor,
-    },
-    App {
-        name: "System Monitor",
-        path: "/bin/sysmon",
-        icon: Icon::Monitor,
-    },
-    App {
-        name: "Image Viewer",
-        path: "/bin/imgview",
-        icon: Icon::Viewer,
-    },
-    App {
-        name: "Life",
-        path: "/bin/life",
-        icon: Icon::Life,
-    },
-    App {
-        name: "Widget Gallery",
-        path: "/bin/gallery",
-        icon: Icon::Gallery,
-    },
-    App {
-        name: "About Rux32",
-        path: "/bin/about",
-        icon: Icon::About,
-    },
-];
+impl Icon {
+    pub fn from_name(s: &str) -> Icon {
+        match s {
+            "terminal" => Icon::Terminal,
+            "files" => Icon::Files,
+            "editor" => Icon::Editor,
+            "monitor" => Icon::Monitor,
+            "viewer" => Icon::Viewer,
+            "life" => Icon::Life,
+            "gallery" => Icon::Gallery,
+            _ => Icon::About,
+        }
+    }
+}
 
-/// The applications present on this system.
-pub fn installed() -> alloc::vec::Vec<&'static App> {
-    APPS.iter().filter(|a| ulib::fs::exists(a.path)).collect()
+pub const APP_DIR: &str = "/usr/share/applications";
+
+/// Parses one `.app` file.
+pub fn parse_app(id: &str, text: &str) -> Option<App> {
+    let (mut name, mut path, mut icon, mut types) = (None, None, Icon::About, Vec::new());
+    for (k, v) in ui::files::key_values(text) {
+        match k {
+            "Name" => name = Some(String::from(v)),
+            "Exec" => path = Some(String::from(v)),
+            "Icon" => icon = Icon::from_name(v),
+            "Types" => {
+                types = v
+                    .split_whitespace()
+                    .map(|t| t.to_ascii_lowercase())
+                    .collect()
+            }
+            _ => {}
+        }
+    }
+    Some(App {
+        id: String::from(id),
+        name: name?,
+        path: path?,
+        icon,
+        types,
+    })
+}
+
+/// The applications present on this system, in menu order.
+pub fn installed() -> Vec<App> {
+    let mut files: Vec<String> = ulib::fs::read_dir(APP_DIR)
+        .map(|l| l.into_iter().map(|e| e.name).collect())
+        .unwrap_or_default();
+    files.retain(|n| n.ends_with(".app"));
+    files.sort();
+    files
+        .iter()
+        .filter_map(|f| {
+            let text = ulib::fs::read(&ulib::fs::join(APP_DIR, f)).ok()?;
+            let stem = f.trim_end_matches(".app");
+            // "30-textpad" -> "textpad"
+            let id = stem
+                .split_once('-')
+                .filter(|(n, _)| n.bytes().all(|b| b.is_ascii_digit()))
+                .map_or(stem, |(_, rest)| rest);
+            parse_app(id, &String::from_utf8_lossy(&text))
+        })
+        .filter(|a| ulib::fs::exists(&a.path))
+        .collect()
 }
 
 /// Draws an icon filling `r` (best at 24–48 px squares).

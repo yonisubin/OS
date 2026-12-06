@@ -10,9 +10,12 @@
 extern crate alloc;
 
 pub mod apps;
+pub mod assoc;
 pub mod conn;
 pub mod cursor;
 pub mod dialogs;
+pub mod filechooser;
+pub mod fileops;
 pub mod overlay;
 pub mod theme;
 pub mod uiwin;

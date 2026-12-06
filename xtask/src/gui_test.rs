@@ -12,6 +12,9 @@
 //! - snaps the gallery to the left half with Super+Left, switches to
 //!   workspace 2 and back with Ctrl+Alt+arrows, restores it with
 //!   Super+Down, checked with `wmctl`;
+//! - asks `open -l` which application opens a text file, then in the file
+//!   manager selects all (Ctrl+A), copies and pastes in the same folder
+//!   (a numbered copy), and moves both files to the Trash (Delete);
 //! - checks the final screenshot for the panel, a terminal and the window.
 
 use crate::{check, fail, out_dir, root};
@@ -66,6 +69,27 @@ const SCRIPT: &str = "\
 64050 key 108 1
 64100 key 108 0
 64150 key 125 0
+0 wait files: ready
+4000 key 29 1
+4050 key 30 1
+4100 key 30 0
+4150 key 46 1
+4200 key 46 0
+4250 key 29 0
+6000 key 29 1
+6050 key 47 1
+6100 key 47 0
+6150 key 29 0
+14000 key 29 1
+14050 key 30 1
+14100 key 30 0
+14150 key 29 0
+15000 key 111 1
+15050 key 111 0
+22000 key 56 1
+22050 key 62 1
+22100 key 62 0
+22150 key 56 0
 ";
 
 struct Guest {
@@ -252,7 +276,27 @@ pub fn run(kernel: &std::path::Path, files: &[(String, u16, Vec<u8>)]) {
         // Super+Down at 64 s restores the snapped window.
         let ok = g.poll("wmctl\n", "119,63 520x380 focused Widget Gallery", 40);
         step(ok, "Super+Down restores it", &mut failures);
-        std::thread::sleep(Duration::from_secs(3));
+        let ok = g.poll(
+            "echo hi > /tmp/note.txt; open -l /tmp/note.txt\n",
+            "textpad\tText Editor (default)",
+            30,
+        );
+        step(ok, "open -l finds the default application", &mut failures);
+        let from = g.len();
+        g.send("mkdir /tmp/g17; echo hi > /tmp/g17/a.txt; files /tmp/g17 &\n");
+        let ok = g.wait(from, "files: ready", 60);
+        step(ok, "file manager starts", &mut failures);
+        // Script: Ctrl+A, Ctrl+C, Ctrl+V 4-6 s after it is ready.
+        let ok = g.poll("ls /tmp/g17\n", "a (2).txt", 40);
+        step(ok, "copy and paste makes a numbered copy", &mut failures);
+        // Ctrl+A, Delete at 15 s; Alt+F4 at 22 s closes the window.
+        let ok = g.poll(
+            "cd ~/.local/share/Trash/files && [ -e 'a (2).txt' ] && [ -e a.txt ] && [ ! -e /tmp/g17/a.txt ] && echo tr''ash-ok; cd\n",
+            "trash-ok",
+            40,
+        );
+        step(ok, "Delete moves the files to the Trash", &mut failures);
+        std::thread::sleep(Duration::from_secs(10));
     }
     g.send("poweroff\n");
     let t0 = Instant::now();
