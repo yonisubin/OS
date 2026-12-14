@@ -11,6 +11,10 @@
 > tail -n 1 /root/big.txt
 < 20000
 > rm /root/big.txt; sync
+> printf 'hello page cache\n' > /root/mapped.txt && mapwrite /root/mapped.txt 0 HELLO && cat /root/mapped.txt
+< HELLO page cache
+> awk '/^Cached/{print ($2 > 0) ? "cached" : "none"}' /proc/meminfo
+< cached
 > reboot
 < rux32: restarting
 < root   : /dev/vda (ext2)
@@ -19,6 +23,8 @@
 < persistent data
 > cat /root/dir/sub/f
 < nested
+> cat /root/mapped.txt
+< HELLO page cache
 > ls /root
 !< big.txt
 = prompt

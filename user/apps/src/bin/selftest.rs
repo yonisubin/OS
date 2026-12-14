@@ -589,6 +589,104 @@ fn memory_mapping() -> Result<(), String> {
     err(fs::remove_file(&p), "unlink")
 }
 
+static MAPPED: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+fn shared_file_mapping() -> Result<(), String> {
+    use abi::fcntl::*;
+    use abi::mman::*;
+    let p = format!("{DIR}/shared");
+    let mut content = vec![b'.'; 3 * 4096];
+    content[..5].copy_from_slice(b"start");
+    err(fs::write(&p, &content), "write")?;
+    let f = err(fs::File::open_with(&p, O_RDWR, 0), "open")?;
+    let len = 3 * 4096;
+    let rw = PROT_READ | PROT_WRITE;
+    let m = err(sys::mmap(0, len, rw, MAP_SHARED, f.fd(), 0), "mmap shared")?;
+    // SAFETY: a mapping of `len` bytes.
+    let v = unsafe { core::slice::from_raw_parts_mut(m as *mut u8, len) };
+    check(&v[..5] == b"start", "shared mapping content")?;
+    // Another process maps the file and writes through its mapping.
+    let st = in_child(|| {
+        let Ok(f) = fs::File::open_with("/tmp/selftest/shared", O_RDWR, 0) else {
+            return 1;
+        };
+        let rw = PROT_READ | PROT_WRITE;
+        let Ok(m) = sys::mmap(0, 4096, rw, MAP_SHARED, f.fd(), 0) else {
+            return 2;
+        };
+        // SAFETY: a mapping of one page.
+        unsafe { core::ptr::copy_nonoverlapping(b"child".as_ptr(), m as *mut u8, 5) };
+        if sys::msync(m, 4096, MS_SYNC).is_err() {
+            return 3;
+        }
+        0
+    })?;
+    check(process::status_code(st) == 0, "child writes its mapping")?;
+    check(&v[..5] == b"child", "write seen in the other mapping")?;
+    check(
+        err(fs::read(&p), "read")?.starts_with(b"child"),
+        "write seen by read",
+    )?;
+    // Writes through the mapping are seen by read at once, and write()
+    // is seen by the mapping.
+    v[4096..4102].copy_from_slice(b"parent");
+    let g = err(fs::File::open(&p), "open")?;
+    err(g.seek(4096, abi::fcntl::SEEK_SET), "seek")?;
+    let mut b6 = [0u8; 6];
+    err(g.read(&mut b6), "read")?;
+    check(&b6 == b"parent", "mapping seen by read")?;
+    err(f.seek(8192, abi::fcntl::SEEK_SET), "seek")?;
+    err(f.write_all(b"WRITE"), "write")?;
+    check(&v[8192..8197] == b"WRITE", "write seen by the mapping")?;
+    // A private mapping keeps its changes to itself.
+    let pm = err(
+        sys::mmap(0, 4096, rw, MAP_PRIVATE, f.fd(), 0),
+        "mmap private",
+    )?;
+    // SAFETY: a mapping of one page.
+    let pv = unsafe { core::slice::from_raw_parts_mut(pm as *mut u8, 4096) };
+    check(&pv[..5] == b"child", "private mapping content")?;
+    pv[..7].copy_from_slice(b"private");
+    check(&v[..5] == b"child", "private write not shared")?;
+    err(sys::munmap(pm, 4096), "munmap")?;
+    // Unmapping writes the file; reading it afresh shows the changes.
+    err(sys::msync(m, len, MS_SYNC), "msync")?;
+    let data = err(fs::read(&p), "read")?;
+    check(
+        data.starts_with(b"child") && &data[4096..4102] == b"parent",
+        "file after msync",
+    )?;
+    // Past the end of a truncated file: SIGBUS. (Pages already mapped
+    // stay mapped, so this uses a new mapping.)
+    err(sys::munmap(m, len), "munmap")?;
+    err(sys::ftruncate(f.fd(), 4096), "ftruncate")?;
+    let m = err(sys::mmap(0, len, rw, MAP_SHARED, f.fd(), 0), "mmap shared")?;
+    MAPPED.store(m, Ordering::SeqCst);
+    let st = in_child(|| {
+        let a = MAPPED.load(Ordering::SeqCst) + 4096;
+        // SAFETY: deliberately touching a page past the end of the file.
+        unsafe { core::ptr::read_volatile(a as *const u8) as i32 }
+    })?;
+    check(
+        abi::wait::if_signaled(st) && abi::wait::term_sig(st) == SIGBUS,
+        "SIGBUS past the end",
+    )?;
+    err(sys::munmap(m, len), "munmap")?;
+    // MADV_DONTNEED gives anonymous memory back as zeros.
+    let a = err(
+        sys::mmap(0, 8192, rw, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0),
+        "mmap",
+    )?;
+    // SAFETY: a mapping of two pages.
+    let av = unsafe { core::slice::from_raw_parts_mut(a as *mut u8, 8192) };
+    av.fill(0x55);
+    err(sys::madvise(a, 8192, MADV_DONTNEED), "madvise")?;
+    check(av.iter().all(|&b| b == 0), "DONTNEED zeroes")?;
+    err(sys::munmap(a, 8192), "munmap")?;
+    drop((f, g));
+    err(fs::remove_file(&p), "unlink")
+}
+
 fn permissions() -> Result<(), String> {
     let p = format!("{DIR}/secret");
     err(fs::write(&p, b"root only"), "write")?;
@@ -625,6 +723,9 @@ fn time_and_sleep() -> Result<(), String> {
 }
 
 fn stress_processes() -> Result<(), String> {
+    // The first run brings the program into the page cache.
+    let p = err(process::spawn("/bin/true", &["true"]), "spawn")?;
+    err(process::wait(p), "wait")?;
     let before = err(sys::sysinfo(), "sysinfo")?.freeram;
     for _ in 0..5 {
         let mut pids = Vec::new();
@@ -949,6 +1050,7 @@ const TESTS: &[Test] = &[
     ("signal_handlers", signal_handlers),
     ("segfault_kills_child", segfault_kills_child),
     ("memory_mapping", memory_mapping),
+    ("shared_file_mapping", shared_file_mapping),
     ("threads", threads),
     ("permissions", permissions),
     ("time_and_sleep", time_and_sleep),

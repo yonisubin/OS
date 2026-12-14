@@ -45,7 +45,7 @@ impl File {
         }
         if self.inode.seekable() {
             let off = *self.offset.lock();
-            let n = self.inode.read_at(off, buf, self.flags())?;
+            let n = super::pagecache::read(&self.inode, off, buf, self.flags())?;
             *self.offset.lock() = off + n as u64;
             Ok(n)
         } else {
@@ -63,7 +63,7 @@ impl File {
             } else {
                 *self.offset.lock()
             };
-            let n = self.inode.write_at(off, buf, self.flags())?;
+            let n = super::pagecache::write(&self.inode, off, buf, self.flags())?;
             *self.offset.lock() = off + n as u64;
             Ok(n)
         } else {

@@ -39,7 +39,9 @@ Calling convention: `ecall` from U-mode, number in `a7`, arguments in `a0`–`a5
 | 78 | readlinkat | implemented |
 | 79 | newfstatat | implemented |
 | 80 | fstat | implemented |
-| 81 | sync | implemented |
+| 81 | sync | implemented (also writes back the page cache) |
+| 82 | fsync | implemented (writes back the file's cached pages) |
+| 83 | fdatasync | implemented (same as fsync) |
 | 88 | utimensat | implemented |
 | 93 | exit | implemented (ends the calling thread) |
 | 94 | exit_group | implemented (ends every thread) |
@@ -100,8 +102,10 @@ Calling convention: `ecall` from U-mode, number in `a7`, arguments in `a0`–`a5
 | 215 | munmap | implemented |
 | 220 | clone | implemented: fork (`SIGCHLD`) or a thread (`CLONE_VM\|FS\|FILES\|SIGHAND\|THREAD`, plus `SYSVSEM`, `SETTLS`, `PARENT_SETTID`, `CHILD_SETTID`, `CHILD_CLEARTID`) |
 | 221 | execve | implemented |
-| 222 | mmap | implemented |
+| 222 | mmap | implemented (file mappings through the page cache, shared or private) |
 | 226 | mprotect | implemented |
+| 227 | msync | implemented (writes back shared file mappings) |
+| 233 | madvise | implemented (`MADV_DONTNEED`; other advice ignored) |
 | 242 | accept4 | implemented |
 | 260 | wait4 | implemented |
 | 261 | prlimit64 | implemented |

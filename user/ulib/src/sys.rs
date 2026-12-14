@@ -215,6 +215,10 @@ pub fn sync() {
     let _ = sc!(nr::SYNC);
 }
 
+pub fn fsync(fd: i32) -> SysResult<()> {
+    sc!(nr::FSYNC, fd).map(|_| ())
+}
+
 pub fn ioctl(fd: i32, req: u32, arg: usize) -> SysResult<usize> {
     sc!(nr::IOCTL, fd, req, arg)
 }
@@ -357,6 +361,14 @@ pub fn munmap(addr: usize, len: usize) -> SysResult<()> {
 
 pub fn mprotect(addr: usize, len: usize, prot: u32) -> SysResult<()> {
     sc!(nr::MPROTECT, addr, len, prot).map(|_| ())
+}
+
+pub fn msync(addr: usize, len: usize, flags: u32) -> SysResult<()> {
+    sc!(nr::MSYNC, addr, len, flags).map(|_| ())
+}
+
+pub fn madvise(addr: usize, len: usize, advice: u32) -> SysResult<()> {
+    sc!(nr::MADVISE, addr, len, advice).map(|_| ())
 }
 
 pub fn nanosleep(ts: &abi::Timespec) -> SysResult<()> {

@@ -14,4 +14,4 @@
 > date +%s
 < 1
 > selftest
-< selftest: all 21 tests passed
+< selftest: all 22 tests passed

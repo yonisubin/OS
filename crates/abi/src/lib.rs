@@ -40,6 +40,8 @@ pub mod nr {
     pub const NEWFSTATAT: usize = 79;
     pub const FSTAT: usize = 80;
     pub const SYNC: usize = 81;
+    pub const FSYNC: usize = 82;
+    pub const FDATASYNC: usize = 83;
     pub const UTIMENSAT: usize = 88;
     pub const EXIT: usize = 93;
     pub const EXIT_GROUP: usize = 94;
@@ -102,6 +104,8 @@ pub mod nr {
     pub const EXECVE: usize = 221;
     pub const MMAP: usize = 222;
     pub const MPROTECT: usize = 226;
+    pub const MSYNC: usize = 227;
+    pub const MADVISE: usize = 233;
     pub const ACCEPT4: usize = 242;
     pub const WAIT4: usize = 260;
     pub const PRLIMIT64: usize = 261;
@@ -541,6 +545,11 @@ pub mod mman {
     pub const MAP_FIXED: u32 = 0x10;
     pub const MAP_ANONYMOUS: u32 = 0x20;
     pub const MAP_FAILED: usize = usize::MAX;
+    pub const MS_ASYNC: u32 = 1;
+    pub const MS_INVALIDATE: u32 = 2;
+    pub const MS_SYNC: u32 = 4;
+    pub const MADV_NORMAL: u32 = 0;
+    pub const MADV_DONTNEED: u32 = 4;
 }
 
 pub mod reboot {

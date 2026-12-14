@@ -492,6 +492,30 @@ Tests:
   - `exit` from a thread, a process signal reaching the one unblocked thread, and `execve` from a thread.
   - Also: a ktest for futex keys, a textkit test for pieces that concatenate, and scenario `21-threads.txt` (`ps -L`, `sort --parallel` and `gzip -p` against the single-threaded output).
 
+## D2: page cache and shared file mappings
+
+- **Page cache** (`kernel/src/fs/pagecache.rs`): one `FileCache` per cached file, found by (file system id, inode number). It holds a frame reference for each cached page; mappings take more references to the same frames, so a mapped page stays valid even after it leaves the cache.
+  - Inodes opt in with `cache_key()` (ext2, tmpfs and 9P regular files). ext2 reads always go through the cache (`cache_reads()`); the others use it only once the file has been mapped, and then keep `read` coherent with the mappings.
+  - `write` goes to the file system first (write-through, as before) and then updates the cached pages. `ftruncate` and `O_TRUNC` drop pages past the end and zero the tail of the last one.
+  - When ext2 hands out an inode number, any cache left over from a deleted file with that number is forgotten.
+- **File mappings:** a VMA can carry a `FileMap` (cache, file page offset, shared or private). Faults fill pages on demand.
+  - Shared mappings (`MAP_SHARED`) map the cached frames themselves, so every process mapping the file, and `read`/`write`, see the same bytes.
+  - Private mappings map the cached frames copy-on-write; a write takes a private copy. Private file mappings are no longer copied at `mmap` time.
+  - A fault on a page wholly past the end of the file raises SIGBUS. Pages that were already mapped when the file shrank stay mapped (there is no reverse mapping to find them).
+  - Filling a page reads the file system, which can sleep, so it never happens with an address space locked: `fault_in` records the miss and fails with EAGAIN, and its caller (the page-fault handler, or `with_mm` for system calls copying user memory) fills the page with the lock released and retries.
+  - `fork` shares the pages of shared file mappings and marks private ones copy-on-write, as for other memory.
+- **Writeback:** without hardware dirty bits, a page that is mapped by a shared writable mapping counts as changed while it stays mapped (it is written back each time); when such a mapping goes away (`munmap`, `exec`, exit), its pages are marked dirty.
+  - Changed pages are written by `msync`, `munmap`, `fsync`/`fdatasync`, `sync`, unmount and reboot, and every 5 seconds by the `flushd` kernel thread.
+- **Reclaim:** clean pages that nothing maps are dropped when free memory runs low (before a page is filled, and by `flushd`); empty caches nobody uses are forgotten.
+- **exec** maps whole pages of program text and data straight from the page cache, copy-on-write, so processes running the same program share its text and pages are read on first touch. Only the partial pages next to zero-filled memory (bss) are copied. Files that cannot be cached are still read whole.
+- **New system calls:** `msync` (all flags write back), `madvise` (`MADV_DONTNEED` drops private pages: anonymous memory reads back as zeros, private file pages are read from the file again; other advice is ignored), `fsync` and `fdatasync`.
+- **Reporting:** `/proc/meminfo` has `Cached` and `Dirty` (and `MemAvailable` counts clean cached pages); `free` shows a cache column and `-h`.
+- **Tools:** `mapwrite [-s] FILE OFFSET TEXT` writes through a shared mapping (used by the persistence test).
+- **Tests:**
+  - the `shared_file_mapping` selftest case: a write in one process's mapping is seen by another's and by `read`, `write` is seen by the mapping, private mappings keep their changes, `msync` reaches the file, SIGBUS past the end, and `MADV_DONTNEED`;
+  - a ktest for cache fill, update, truncation and reclaim;
+  - scenario `06-disk.txt`: text written with `mapwrite` survives a reboot on the ext2 disk, and `/proc/meminfo` shows cached pages.
+
 ## Source map
 
 | Path | Purpose |
@@ -512,6 +536,7 @@ Tests:
 | `kernel/src/ktest.rs` | In-kernel test runner |
 | `kernel/src/proc/` | Tasks and thread groups, context switch, scheduler |
 | `kernel/src/proc/futex.rs`, `user/ulib/src/{thread,sync}.rs` | Futexes; user threads, mutexes, condition variables, channels |
+| `kernel/src/fs/pagecache.rs`, `kernel/src/mm/aspace.rs` | Page cache and writeback; address spaces with file mappings |
 | `kernel/src/sync/{wait,mutex}.rs` | Wait queues, sleeping mutex |
 | `emu/core`, `emu/cli` | rux-emu emulator library and command-line front end |
 | `emu/core/src/{virtio_net,netgw}.rs` | Emulated network card and the NAT gateway |

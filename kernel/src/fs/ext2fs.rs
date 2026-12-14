@@ -138,6 +138,8 @@ impl Inode for Ext2Inode {
     ) -> KResult<Arc<dyn Inode>> {
         let ino =
             self.with(|fs| fs.create(self.ino, name, mode as u16, uid as u16, gid as u16, rdev))?;
+        // The number may belong to a deleted file that was cached.
+        super::pagecache::forget(self.fs.id, ino as u64);
         Ok(self.child(ino))
     }
 
@@ -202,6 +204,17 @@ impl Inode for Ext2Inode {
 
     fn fs_id(&self) -> usize {
         self.fs.id
+    }
+
+    fn cache_key(&self) -> Option<u64> {
+        let regular = self
+            .with(|fs| fs.read_inode(self.ino))
+            .is_ok_and(|i| i.mode & ext2::S_IFMT == ext2::S_IFREG);
+        regular.then_some(self.ino as u64)
+    }
+
+    fn cache_reads(&self) -> bool {
+        true
     }
 
     fn statfs(&self) -> abi::StatFs {

@@ -4,6 +4,7 @@ use crate::arch::riscv32::{
     self as arch,
     trap::{dump, Cause, TrapFrame},
 };
+use crate::error::Errno;
 use crate::mm::aspace::Access;
 use crate::proc::{sched, signal};
 use abi::signal::*;
@@ -46,13 +47,24 @@ pub fn handle(tf: &mut TrapFrame, cause: Cause, stval: usize) {
                 _ => Access::Write,
             };
             let task = sched::current();
-            let ok = task
-                .mm
-                .lock()
-                .as_mut()
-                .is_some_and(|m| m.handle_fault(stval, access));
-            if !ok {
-                signal::send(&task, SIGSEGV);
+            let r = match task.mm.lock().as_mut() {
+                Some(m) => m.fault_in(stval, access).map(|_| ()),
+                None => Err(Errno::EFAULT),
+            };
+            match r {
+                Ok(()) => {}
+                // A file page to read first (with interrupts on: it may
+                // sleep); the instruction then runs again.
+                Err(Errno::EAGAIN) => {
+                    arch::enable_interrupts();
+                    if crate::fs::pagecache::fill_pending().is_err() {
+                        signal::send(&task, SIGBUS);
+                    }
+                    arch::disable_interrupts();
+                }
+                // Past the end of a mapped file.
+                Err(Errno::ENXIO) => signal::send(&task, SIGBUS),
+                Err(_) => signal::send(&task, SIGSEGV),
             }
         }
         Cause::IllegalInstruction if user => signal::send(&sched::current(), SIGILL),

@@ -82,6 +82,7 @@ fn call(n: usize, a: [usize; 6], tf: &mut TrapFrame) -> KResult<Ret> {
         nr::MOUNT => v(fs::mount(a[0], a[1], a[2], a[3] as u32)),
         nr::UMOUNT2 => v(fs::umount(a[0])),
         nr::SYNC => v(fs::sync()),
+        nr::FSYNC | nr::FDATASYNC => v(fs::fsync(a[0] as i32)),
         nr::FCHDIR => v(fs::fchdir(a[0] as i32)),
         nr::UTIMENSAT => v(fs::utimensat(a[0] as i32, a[1], a[2], a[3] as u32)),
         nr::PPOLL => v(fs::ppoll(a[0], a[1], a[2])),
@@ -190,6 +191,8 @@ fn call(n: usize, a: [usize; 6], tf: &mut TrapFrame) -> KResult<Ret> {
         nr::SHUTDOWN => v(net::shutdown(a[0] as i32, a[1] as u32)),
         nr::SENDMSG => v(net::sendmsg(a[0] as i32, a[1], a[2] as u32)),
         nr::RECVMSG => v(net::recvmsg(a[0] as i32, a[1], a[2] as u32)),
+        nr::MSYNC => v(proc::msync(a[0], a[1], a[2] as u32)),
+        nr::MADVISE => v(proc::madvise(a[0], a[1], a[2] as u32)),
         nr::MEMFD_CREATE => v(shm::memfd_create(a[0], a[1] as u32)),
         _ => Err(Errno::ENOSYS),
     }
@@ -198,10 +201,22 @@ fn call(n: usize, a: [usize; 6], tf: &mut TrapFrame) -> KResult<Ret> {
 // ---- user memory helpers ----
 
 /// Runs `f` on the current task's address space.
-pub fn with_mm<R>(f: impl FnOnce(&mut AddressSpace) -> KResult<R>) -> KResult<R> {
+///
+/// A touch of a file page that is not in the page cache makes `f` fail
+/// with EAGAIN: the page is then read with the address space unlocked and
+/// `f` runs again.
+pub fn with_mm<R>(mut f: impl FnMut(&mut AddressSpace) -> KResult<R>) -> KResult<R> {
     let task = sched::current();
-    let mut mm = task.mm.lock();
-    f(mm.as_mut().ok_or(Errno::EFAULT)?)
+    loop {
+        let r = {
+            let mut mm = task.mm.lock();
+            f(mm.as_mut().ok_or(Errno::EFAULT)?)
+        };
+        match r {
+            Err(Errno::EAGAIN) if crate::fs::pagecache::fill_pending()? => continue,
+            r => return r,
+        }
+    }
 }
 
 pub fn copy_in(va: usize, len: usize) -> KResult<Vec<u8>> {

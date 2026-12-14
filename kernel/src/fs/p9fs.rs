@@ -417,6 +417,11 @@ impl Inode for P9Inode {
         self.c.fs_id
     }
 
+    fn cache_key(&self) -> Option<u64> {
+        (self.qid.ty & p9::QT_DIR == 0 && self.qid.ty & p9::QT_SYMLINK == 0)
+            .then_some(self.qid.path)
+    }
+
     fn sync(&self) -> KResult<()> {
         if let Some(f) = *self.io.lock() {
             self.c.call(T::Fsync { fid: f })?;

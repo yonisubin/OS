@@ -39,11 +39,15 @@ fn sys_file(name: &str) -> Option<String> {
         "meminfo" => {
             let total = crate::mm::frame::total_frames() * 4;
             let free = crate::mm::frame::free_frames() * 4;
+            let (cached, dirty) = crate::fs::pagecache::stats();
+            let (cached, dirty) = (cached * 4, dirty * 4);
+            let avail = free + cached.saturating_sub(dirty);
             format!(
                 "MemTotal:     {total:>8} kB\nMemFree:      {free:>8} kB\n\
-                 MemAvailable: {free:>8} kB\nBuffers:      {:>8} kB\n\
-                 Cached:       {:>8} kB\nSwapTotal:    {:>8} kB\nSwapFree:     {:>8} kB\n",
-                0, 0, 0, 0
+                 MemAvailable: {avail:>8} kB\nBuffers:      {:>8} kB\n\
+                 Cached:       {cached:>8} kB\nDirty:        {dirty:>8} kB\n\
+                 SwapTotal:    {:>8} kB\nSwapFree:     {:>8} kB\n",
+                0, 0, 0
             )
         }
         "kmsg" => String::from_utf8_lossy(&crate::console::log_contents()).into_owned(),
