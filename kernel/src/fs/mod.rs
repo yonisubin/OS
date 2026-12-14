@@ -9,6 +9,7 @@ pub mod file;
 pub mod gfxdev;
 pub mod memfd;
 pub mod p9fs;
+pub mod pagecache;
 pub mod pipe;
 pub mod poll;
 pub mod procfs;
@@ -214,11 +215,12 @@ pub fn open(path: &str, flags: u32, mode: u32) -> KResult<Arc<File>> {
     };
     if flags & O_TRUNC != 0 && fmt == S_IFREG && acc != O_RDONLY {
         inode.truncate(0)?;
+        pagecache::truncated(&*inode, 0);
     }
     Ok(File::new(inode, flags, &canon))
 }
 
-fn read_inode(inode: &Arc<dyn Inode>) -> KResult<Vec<u8>> {
+pub fn read_inode(inode: &Arc<dyn Inode>) -> KResult<Vec<u8>> {
     let size = inode.stat().size as usize;
     let mut buf = crate::error::try_zeroed(size)?;
     let mut done = 0;
@@ -233,11 +235,9 @@ fn read_inode(inode: &Arc<dyn Inode>) -> KResult<Vec<u8>> {
     Ok(buf)
 }
 
-/// Reads an executable for `execve` (must be a regular file with execute
-/// permission).
-/// Reads an executable and returns its contents and status (the mode's
-/// set-user-ID/set-group-ID bits matter to `exec`).
-pub fn read_exec_stat(path: &str) -> KResult<(Vec<u8>, abi::Stat)> {
+/// Finds an executable for `execve` (a regular file with execute
+/// permission) and returns it with its status.
+pub fn open_exec(path: &str) -> KResult<(Arc<dyn Inode>, abi::Stat)> {
     let inode = vfs::lookup(path)?;
     let st = inode.stat();
     if st.mode & S_IFMT == S_IFDIR {
@@ -247,7 +247,7 @@ pub fn read_exec_stat(path: &str) -> KResult<(Vec<u8>, abi::Stat)> {
         return Err(Errno::EACCES);
     }
     check_access(&st, MAY_EXEC)?;
-    Ok((read_inode(&inode)?, st))
+    Ok((inode, st))
 }
 
 /// Mounts a file system of type `fstype` at `target`.

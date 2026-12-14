@@ -401,5 +401,9 @@ impl Inode for TmpInode {
         self.fs.id
     }
 
+    fn cache_key(&self) -> Option<u64> {
+        matches!(&*self.node.lock(), Node::File(_)).then_some(self.ino as u64)
+    }
+
     super::vfs::inode_any!();
 }

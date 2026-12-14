@@ -1,6 +1,6 @@
 //! ps: report processes. Default: PID TTY TIME CMD. -e/-A all, -f full,
 //! -l long, aux (BSD style), -o pid,ppid,user,stat,ni,rss,time,comm,args,
-//! -p PID list, -u USER.
+//! -p PID list, -u USER, -L one line per thread (LWP and NLWP columns).
 #![no_std]
 #![no_main]
 
@@ -14,6 +14,8 @@ fn field(p: &ProcInfo, f: &str, total_kb: u64) -> String {
         "pgid" | "pgrp" => format!("{}", p.pgid),
         "sid" | "sess" => format!("{}", p.sid),
         "uid" => format!("{}", p.uid),
+        "nlwp" | "thcount" => format!("{}", p.threads),
+        "lwp" | "tid" | "spid" => format!("{}", p.tid),
         "user" | "uname" => apps::user_name(p.uid).unwrap_or_else(|| format!("{}", p.uid)),
         "stat" | "s" | "state" => String::from(p.state),
         "ni" | "nice" => format!("{}", p.nice),
@@ -68,6 +70,8 @@ pub fn main() -> i32 {
         .collect();
     let mut pids: Vec<u32> = Vec::new();
     let mut user: Option<u32> = None;
+    let mut threads = false;
+    let mut custom = false;
     let mut i = 1;
     while i < args.len() {
         let a = args[i].as_str();
@@ -90,6 +94,7 @@ pub fn main() -> i32 {
                     .collect();
             }
             "-o" | "o" => {
+                custom = true;
                 i += 1;
                 cols = args
                     .get(i)
@@ -126,6 +131,7 @@ pub fn main() -> i32 {
                 for c in s[1..].chars() {
                     match c {
                         'e' | 'A' => all = true,
+                        'L' | 'T' => threads = true,
                         'f' => {
                             cols = [
                                 "user", "pid", "ppid", "%cpu", "start", "tty", "time", "args",
@@ -178,6 +184,26 @@ pub fn main() -> i32 {
             all || p.sid == mysid || p.pid == me
         })
         .collect();
+    let procs = if threads {
+        // One row per thread; LWP and NLWP follow the PID column unless
+        // -o chose the columns.
+        if !custom {
+            let at = cols.iter().position(|c| c == "pid").map_or(0, |p| p + 1);
+            cols.insert(at, String::from("lwp"));
+            cols.insert(at + 1, String::from("nlwp"));
+        }
+        let mut v = Vec::new();
+        for p in procs {
+            for tid in apps::thread_ids(p.pid) {
+                let mut t = p.clone();
+                t.tid = tid;
+                v.push(t);
+            }
+        }
+        v
+    } else {
+        procs
+    };
     let rows: Vec<Vec<String>> = procs
         .iter()
         .map(|p| cols.iter().map(|c| field(p, c, total_kb)).collect())

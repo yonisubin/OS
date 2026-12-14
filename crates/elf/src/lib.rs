@@ -51,6 +51,14 @@ fn u32_at(d: &[u8], o: usize) -> Option<u32> {
 
 impl<'a> Elf<'a> {
     pub fn parse(data: &'a [u8]) -> Result<Self, Error> {
+        Self::parse_with_len(data, data.len())
+    }
+
+    /// Parses the headers at the start of a file of `file_len` bytes
+    /// (`data` must hold the ELF and program headers). Segments are only
+    /// checked against `file_len`, so `segment_data` must not be used
+    /// unless `data` is the whole file.
+    pub fn parse_with_len(data: &'a [u8], file_len: usize) -> Result<Self, Error> {
         if data.len() < 52 {
             return Err(Error::TooShort);
         }
@@ -90,7 +98,7 @@ impl<'a> Elf<'a> {
                     return Err(Error::BadSegment);
                 }
                 let fend = ph.offset as usize + ph.filesz as usize;
-                if fend > data.len() || ph.vaddr.checked_add(ph.memsz).is_none() {
+                if fend > file_len || ph.vaddr.checked_add(ph.memsz).is_none() {
                     return Err(Error::BadSegment);
                 }
             }

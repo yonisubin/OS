@@ -449,6 +449,7 @@ pub fn ftruncate(fd: i32, len: usize) -> KResult<usize> {
         return Err(Errno::EBADF);
     }
     f.inode.truncate(len as u64)?;
+    crate::fs::pagecache::truncated(&*f.inode, len as u64);
     Ok(0)
 }
 
@@ -496,6 +497,16 @@ pub fn umount(target: usize) -> KResult<usize> {
 
 pub fn sync() -> KResult<usize> {
     vfs::sync_all();
+    Ok(0)
+}
+
+/// `fsync`/`fdatasync`: writes back the file's changed pages.
+pub fn fsync(fd: i32) -> KResult<usize> {
+    let f = file(fd)?;
+    if let Some(c) = crate::fs::pagecache::lookup(&*f.inode) {
+        c.writeback()?;
+    }
+    f.inode.sync()?;
     Ok(0)
 }
 

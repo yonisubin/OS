@@ -1,8 +1,10 @@
 //! gzip / gunzip / zcat: compress or expand files.
 //! -d decompress, -c to stdout, -k keep input, -f force, -l list,
-//! -t test, -1..-9 level, -v verbose.
+//! -t test, -1..-9 level, -v verbose, -p N compress with N threads.
 #![no_std]
 #![no_main]
+
+extern crate alloc;
 
 use textkit::deflate;
 use ulib::prelude::*;
@@ -16,8 +18,34 @@ pub fn main() -> i32 {
     let (mut keep, mut force, mut list, mut test, mut verbose) =
         (false, false, false, false, false);
     let mut level = 6;
+    let mut threads = 1usize;
     let mut files = Vec::new();
-    for a in &args[1..] {
+    let mut i = 0;
+    let rest = &args[1..];
+    while i < rest.len() {
+        let a = &rest[i];
+        i += 1;
+        // -p N / -pN / --processes=N: the number of compression threads.
+        let p = if a == "-p" {
+            i += 1;
+            rest.get(i - 1).map(|s| s.as_str())
+        } else if let Some(n) = a.strip_prefix("--processes=") {
+            Some(n)
+        } else if a.len() > 2 && a.starts_with("-p") {
+            Some(&a[2..])
+        } else {
+            None
+        };
+        if a == "-p" || a.starts_with("--processes=") || (a.len() > 2 && a.starts_with("-p")) {
+            match p.and_then(|n| n.parse::<usize>().ok()) {
+                Some(n) if n >= 1 => threads = n.min(64),
+                _ => {
+                    eprintln!("{prog}: invalid -p value");
+                    return 1;
+                }
+            }
+            continue;
+        }
         if a.len() > 1 && a.starts_with('-') && !a.starts_with("--") {
             for c in a[1..].chars() {
                 match c {
@@ -134,7 +162,11 @@ pub fn main() -> i32 {
             } else {
                 Some(fs::basename(f))
             };
-            let out = deflate::gzip(&data, level, base, mtime);
+            let out = if threads > 1 {
+                parallel_gzip(data.clone(), level, base, mtime, threads)
+            } else {
+                deflate::gzip(&data, level, base, mtime)
+            };
             if to_stdout {
                 let _ = io::write_all(1, &out);
                 continue;
@@ -168,4 +200,41 @@ pub fn main() -> i32 {
         }
     }
     st
+}
+
+/// Size of the pieces compressed independently by `-p`.
+const PIECE: usize = 128 * 1024;
+
+/// Compresses `data` in pieces with `n` threads, pigz-style: each piece
+/// is a separate DEFLATE block sequence ending on a byte boundary, so the
+/// pieces join into one ordinary gzip stream.
+fn parallel_gzip(data: Vec<u8>, level: u32, name: Option<&str>, mtime: u32, n: usize) -> Vec<u8> {
+    use alloc::sync::Arc;
+    let data = Arc::new(data);
+    let pieces = data.len().div_ceil(PIECE).max(1);
+    let workers = n.min(pieces);
+    let mut handles = Vec::new();
+    for w in 0..workers {
+        let mine = data.clone();
+        let job = move || {
+            let mut out = Vec::new();
+            for k in (w..pieces).step_by(workers) {
+                let end = ((k + 1) * PIECE).min(mine.len());
+                let piece = &mine[(k * PIECE).min(end)..end];
+                out.push((k, deflate::deflate_chunk(piece, level, k + 1 == pieces)));
+            }
+            out
+        };
+        match ulib::thread::spawn(job) {
+            Ok(h) => handles.push(h),
+            Err(_) => return deflate::gzip(&data, level, name, mtime),
+        }
+    }
+    let mut parts: Vec<(usize, Vec<u8>)> = Vec::new();
+    for h in handles {
+        parts.extend(h.join().unwrap_or_default());
+    }
+    parts.sort_by_key(|p| p.0);
+    let raw: Vec<u8> = parts.into_iter().flat_map(|p| p.1).collect();
+    deflate::gzip_member(&raw, &data, level, name, mtime)
 }

@@ -22,9 +22,12 @@ struct State {
 }
 
 struct Heap(UnsafeCell<State>);
-// SAFETY: Rux32 processes are single-threaded; signal handlers must not
-// allocate (as in C).
+// SAFETY: every access holds `LOCK`; signal handlers must not allocate
+// (as in C).
 unsafe impl Sync for Heap {}
+
+/// Serializes the allocator between threads.
+static LOCK: crate::sync::SpinLock = crate::sync::SpinLock::new();
 
 #[global_allocator]
 static HEAP: Heap = Heap(UnsafeCell::new(State {
@@ -123,10 +126,11 @@ impl State {
     }
 }
 
-// SAFETY: single-threaded use (see `Heap`); blocks are disjoint.
+// SAFETY: accesses are serialized by `LOCK`; blocks are disjoint.
 unsafe impl GlobalAlloc for Heap {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        // SAFETY: exclusive access (single-threaded).
+        let _g = LOCK.lock();
+        // SAFETY: exclusive access under `LOCK`.
         let st = unsafe { &mut *self.0.get() };
         if layout.align() <= UNIT {
             // SAFETY: allocator internals.
@@ -147,6 +151,7 @@ unsafe impl GlobalAlloc for Heap {
     }
 
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        let _g = LOCK.lock();
         // SAFETY: exclusive access; `ptr` came from `alloc` with `layout`.
         unsafe {
             let st = &mut *self.0.get();

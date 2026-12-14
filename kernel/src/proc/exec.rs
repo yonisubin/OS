@@ -3,15 +3,31 @@
 use super::sched;
 use crate::arch::riscv32::trap::TrapFrame;
 use crate::error::{Errno, KResult};
+use crate::fs::pagecache::FileCache;
 use crate::mm::aspace::{AddressSpace, VmaKind, USER_STACK_MAX, USER_STACK_TOP};
 use crate::mm::paging::{PTE_R, PTE_W, PTE_X};
 use crate::mm::{page_round_down, page_round_up, PAGE_SIZE};
 use abi::auxv::*;
 use alloc::string::String;
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 /// Limit on the total size of argument and environment strings.
 const ARG_MAX: usize = 128 * 1024;
+
+fn segment_perm(ph: &elf::ProgramHeader) -> usize {
+    let mut perm = 0;
+    if ph.flags & elf::PF_R != 0 {
+        perm |= PTE_R;
+    }
+    if ph.flags & elf::PF_W != 0 {
+        perm |= PTE_W | PTE_R;
+    }
+    if ph.flags & elf::PF_X != 0 {
+        perm |= PTE_X;
+    }
+    perm
+}
 
 /// Builds a new address space for the ELF image `data`.
 /// Returns (address space, entry point, initial stack pointer).
@@ -27,26 +43,93 @@ pub fn load(
         if ph.memsz == 0 {
             continue;
         }
-        let mut perm = 0;
-        if ph.flags & elf::PF_R != 0 {
-            perm |= PTE_R;
-        }
-        if ph.flags & elf::PF_W != 0 {
-            perm |= PTE_W | PTE_R;
-        }
-        if ph.flags & elf::PF_X != 0 {
-            perm |= PTE_X;
-        }
         let start = page_round_down(ph.vaddr as usize);
         let end = page_round_up((ph.vaddr + ph.memsz) as usize);
         aspace
-            .add_vma(start, end, perm, VmaKind::Anon)
+            .add_vma(start, end, segment_perm(&ph), VmaKind::Anon)
             .map_err(|_| Errno::ENOEXEC)?;
         aspace.load_bytes(ph.vaddr as usize, elf.segment_data(&ph))?;
-        // Pre-fault the zero-filled tail (bss) so it is not left lazily
-        // mapped with stale permissions.
         max_end = max_end.max(end);
     }
+    finish(aspace, max_end, argv, envp, &elf)
+}
+
+/// Like `load`, for a program in the page cache: whole pages of file data
+/// are mapped copy-on-write from the cache (shared by every process
+/// running the program, read on first touch); the partial pages next to
+/// zero-filled memory are copied.
+pub fn load_cached(
+    cache: &Arc<FileCache>,
+    argv: &[String],
+    envp: &[String],
+) -> KResult<(AddressSpace, usize, usize)> {
+    let size = cache.size() as usize;
+    let mut head = alloc::vec![0u8; size.min(PAGE_SIZE)];
+    let n = cache.read(0, &mut head)?;
+    head.truncate(n);
+    // Program headers beyond the first page.
+    if head.len() >= 52 {
+        let phoff = u32::from_le_bytes(head[28..32].try_into().unwrap()) as usize;
+        let phentsize = u16::from_le_bytes(head[42..44].try_into().unwrap()) as usize;
+        let phnum = u16::from_le_bytes(head[44..46].try_into().unwrap()) as usize;
+        let want = (phoff + phentsize * phnum).min(size);
+        if want > head.len() {
+            let have = head.len();
+            head.resize(want, 0);
+            cache.read(have as u64, &mut head[have..])?;
+        }
+    }
+    let elf = elf::Elf::parse_with_len(&head, size).map_err(|_| Errno::ENOEXEC)?;
+    let mut aspace = AddressSpace::new()?;
+    let mut max_end = 0;
+    for ph in elf.program_headers().filter(|p| p.kind == elf::PT_LOAD) {
+        if ph.memsz == 0 {
+            continue;
+        }
+        let perm = segment_perm(&ph);
+        let (va, off) = (ph.vaddr as usize, ph.offset as usize);
+        let start = page_round_down(va);
+        let end = page_round_up(va + ph.memsz as usize);
+        let file_end = va + ph.filesz as usize;
+        // Pages that hold only file data (the bytes before `va` in the
+        // first page come from the file too, as on Linux).
+        let mapped_end = if va % PAGE_SIZE != off % PAGE_SIZE {
+            start
+        } else if ph.memsz > ph.filesz {
+            page_round_down(file_end).max(start)
+        } else {
+            page_round_up(file_end).min(end)
+        };
+        if mapped_end > start {
+            let pgoff = (off - (va - start)) / PAGE_SIZE;
+            aspace
+                .add_file_vma(start, mapped_end, perm, cache.clone(), pgoff, false)
+                .map_err(|_| Errno::ENOEXEC)?;
+        }
+        if end > mapped_end {
+            aspace
+                .add_vma(mapped_end, end, perm, VmaKind::Anon)
+                .map_err(|_| Errno::ENOEXEC)?;
+            let from = mapped_end.max(va);
+            if file_end > from {
+                let mut buf = crate::error::try_zeroed(file_end - from)?;
+                cache.read((off + (from - va)) as u64, &mut buf)?;
+                aspace.load_bytes(from, &buf)?;
+            }
+        }
+        max_end = max_end.max(end);
+    }
+    finish(aspace, max_end, argv, envp, &elf)
+}
+
+/// The heap and stack of a loaded program.
+fn finish(
+    mut aspace: AddressSpace,
+    max_end: usize,
+    argv: &[String],
+    envp: &[String],
+    elf: &elf::Elf,
+) -> KResult<(AddressSpace, usize, usize)> {
     if max_end == 0 {
         return Err(Errno::ENOEXEC);
     }
@@ -58,7 +141,7 @@ pub fn load(
         PTE_R | PTE_W,
         VmaKind::Stack,
     )?;
-    let sp = setup_stack(&mut aspace, argv, envp, &elf)?;
+    let sp = setup_stack(&mut aspace, argv, envp, elf)?;
     Ok((aspace, elf.entry as usize, sp))
 }
 
@@ -126,14 +209,29 @@ fn setup_stack(
 /// Replaces the current task's program. On success, the task's trap frame
 /// starts the new program when the task next returns to user mode.
 pub fn exec(path: &str, argv: &[String], envp: &[String]) -> KResult<()> {
-    let (data, st) = crate::fs::read_exec_stat(path)?;
-    let (aspace, entry, sp) = load(&data, argv, envp)?;
-    drop(data);
+    let (inode, st) = crate::fs::open_exec(path)?;
+    let (aspace, entry, sp) = match crate::fs::pagecache::get(&inode) {
+        Some(cache) => load_cached(&cache, argv, envp)?,
+        None => {
+            let data = crate::fs::read_inode(&inode)?;
+            load(&data, argv, envp)?
+        }
+    };
 
+    // The new program starts with one thread.
+    super::process::kill_other_threads();
     let task = sched::current();
+    task.clear_child_tid
+        .store(0, core::sync::atomic::Ordering::Relaxed);
     let name = path.rsplit('/').next().unwrap_or(path);
     *task.name.lock() = String::from(name);
     *task.cmdline.lock() = argv.join("\0");
+    if !task.is_leader() {
+        // /proc shows the process through its leader.
+        let leader = task.leader();
+        *leader.name.lock() = String::from(name);
+        *leader.cmdline.lock() = argv.join("\0");
+    }
     let old = {
         let mut mm = task.mm.lock();
         let old = mm.replace(aspace);
@@ -152,7 +250,7 @@ pub fn exec(path: &str, argv: &[String], envp: &[String]) -> KResult<()> {
             i.egid = st.gid;
         }
     }
-    task.signals.lock().reset_on_exec();
+    super::signal::reset_on_exec(&mut task.sigactions.lock());
 
     let tf = TrapFrame {
         sepc: entry,

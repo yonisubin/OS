@@ -127,6 +127,18 @@ pub trait Inode: Send + Sync + Any {
         Err(Errno::EPERM)
     }
 
+    /// The inode number under which the page cache may keep this file's
+    /// pages (`None`: not a cacheable regular file).
+    fn cache_key(&self) -> Option<u64> {
+        None
+    }
+
+    /// Whether `read` always goes through the page cache (otherwise only
+    /// once the file has been mapped).
+    fn cache_reads(&self) -> bool {
+        false
+    }
+
     /// Identifies the file system instance (for EXDEV checks).
     fn fs_id(&self) -> usize {
         0
@@ -245,6 +257,9 @@ pub fn umount(path: &str) -> KResult<()> {
     }
     let mnt = m.remove(i);
     drop(m);
+    let id = mnt.root.fs_id();
+    let _ = super::pagecache::writeback_fs(id);
+    super::pagecache::forget_fs(id);
     let _ = mnt.root.sync();
     Ok(())
 }
@@ -259,6 +274,7 @@ pub fn mounts() -> Vec<(String, String, String)> {
 }
 
 pub fn sync_all() {
+    let _ = super::pagecache::writeback_all();
     let roots: Vec<Arc<dyn Inode>> = MOUNTS.lock().iter().map(|m| m.root.clone()).collect();
     for r in roots {
         let _ = r.sync();

@@ -31,6 +31,7 @@ pub fn on_interrupt() {
     program_next();
     TICK_QUEUE.wake_all();
     crate::fs::poll::on_tick();
+    crate::proc::futex::on_tick();
     crate::net::inet::on_tick();
     if TICKS.load(Ordering::Relaxed).is_multiple_of(5 * HZ as u32) {
         update_loadavg();

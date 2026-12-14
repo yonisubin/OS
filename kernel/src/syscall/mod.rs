@@ -82,16 +82,23 @@ fn call(n: usize, a: [usize; 6], tf: &mut TrapFrame) -> KResult<Ret> {
         nr::MOUNT => v(fs::mount(a[0], a[1], a[2], a[3] as u32)),
         nr::UMOUNT2 => v(fs::umount(a[0])),
         nr::SYNC => v(fs::sync()),
+        nr::FSYNC | nr::FDATASYNC => v(fs::fsync(a[0] as i32)),
         nr::FCHDIR => v(fs::fchdir(a[0] as i32)),
         nr::UTIMENSAT => v(fs::utimensat(a[0] as i32, a[1], a[2], a[3] as u32)),
         nr::PPOLL => v(fs::ppoll(a[0], a[1], a[2])),
         nr::PSELECT6 => v(fs::pselect6(a[0], a[1], a[2], a[3], a[4])),
 
-        nr::EXIT | nr::EXIT_GROUP => crate::proc::exit(a[0] as i32),
-        nr::CLONE => v(proc::clone(a[0])),
+        nr::EXIT => crate::proc::exit_thread(abi::wait::exited(a[0] as i32)),
+        nr::EXIT_GROUP => crate::proc::exit(a[0] as i32),
+        nr::CLONE => v(proc::clone(a[0], a[1], a[2], a[3], a[4])),
+        nr::SET_TID_ADDRESS => v(proc::set_tid_address(a[0])),
+        nr::FUTEX => v(proc::futex(a[0], a[1] as u32, a[2] as u32, a[3])),
+        nr::GETTID => v(Ok(sched::current().pid as usize)),
+        nr::TGKILL => v(proc::tgkill(a[0] as u32, a[1] as u32, a[2] as u32)),
+        nr::TKILL => v(proc::tgkill(0, a[0] as u32, a[1] as u32)),
         nr::EXECVE => proc::execve(a[0], a[1], a[2]).map(|_| Ret::Frame),
         nr::WAIT4 => v(proc::wait4(a[0] as i32, a[1], a[2] as u32)),
-        nr::GETPID => v(Ok(sched::current().pid as usize)),
+        nr::GETPID => v(Ok(sched::current().tgid as usize)),
         nr::GETPPID => v(Ok(sched::current().ppid() as usize)),
         nr::GETUID => v(Ok(sched::current().inner.lock().uid as usize)),
         nr::GETEUID => v(Ok(sched::current().inner.lock().euid as usize)),
@@ -184,6 +191,8 @@ fn call(n: usize, a: [usize; 6], tf: &mut TrapFrame) -> KResult<Ret> {
         nr::SHUTDOWN => v(net::shutdown(a[0] as i32, a[1] as u32)),
         nr::SENDMSG => v(net::sendmsg(a[0] as i32, a[1], a[2] as u32)),
         nr::RECVMSG => v(net::recvmsg(a[0] as i32, a[1], a[2] as u32)),
+        nr::MSYNC => v(proc::msync(a[0], a[1], a[2] as u32)),
+        nr::MADVISE => v(proc::madvise(a[0], a[1], a[2] as u32)),
         nr::MEMFD_CREATE => v(shm::memfd_create(a[0], a[1] as u32)),
         _ => Err(Errno::ENOSYS),
     }
@@ -192,10 +201,22 @@ fn call(n: usize, a: [usize; 6], tf: &mut TrapFrame) -> KResult<Ret> {
 // ---- user memory helpers ----
 
 /// Runs `f` on the current task's address space.
-pub fn with_mm<R>(f: impl FnOnce(&mut AddressSpace) -> KResult<R>) -> KResult<R> {
+///
+/// A touch of a file page that is not in the page cache makes `f` fail
+/// with EAGAIN: the page is then read with the address space unlocked and
+/// `f` runs again.
+pub fn with_mm<R>(mut f: impl FnMut(&mut AddressSpace) -> KResult<R>) -> KResult<R> {
     let task = sched::current();
-    let mut mm = task.mm.lock();
-    f(mm.as_mut().ok_or(Errno::EFAULT)?)
+    loop {
+        let r = {
+            let mut mm = task.mm.lock();
+            f(mm.as_mut().ok_or(Errno::EFAULT)?)
+        };
+        match r {
+            Err(Errno::EAGAIN) if crate::fs::pagecache::fill_pending()? => continue,
+            r => return r,
+        }
+    }
 }
 
 pub fn copy_in(va: usize, len: usize) -> KResult<Vec<u8>> {

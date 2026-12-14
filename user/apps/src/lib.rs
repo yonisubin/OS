@@ -260,6 +260,10 @@ pub struct ProcInfo {
     pub start_tick: u32,
     pub rss_pages: u32,
     pub uid: u32,
+    /// Number of threads.
+    pub threads: u32,
+    /// Thread id (the pid, except in per-thread listings).
+    pub tid: u32,
     /// Command line (arguments joined by spaces), or `[comm]`.
     pub cmdline: String,
 }
@@ -304,10 +308,24 @@ pub fn processes() -> Vec<ProcInfo> {
             start_tick: n(7) as u32,
             rss_pages: n(8) as u32,
             uid: n(9) as u32,
+            threads: (n(10) as u32).max(1),
+            tid: pid,
             cmdline,
         });
     }
     v.sort_by_key(|p| p.pid);
+    v
+}
+
+/// The thread ids of process `pid` (from /proc/PID/task).
+pub fn thread_ids(pid: u32) -> Vec<u32> {
+    let mut v: Vec<u32> = ulib::fs::read_dir(&alloc::format!("/proc/{pid}/task"))
+        .map(|ents| ents.iter().filter_map(|e| e.name.parse().ok()).collect())
+        .unwrap_or_default();
+    v.sort_unstable();
+    if v.is_empty() {
+        v.push(pid);
+    }
     v
 }
 

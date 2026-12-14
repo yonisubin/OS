@@ -25,6 +25,8 @@ const TESTS: &[Test] = &[
     t!(crate::proc::tests::threads_interleave_under_preemption),
     t!(crate::proc::tests::mutex_contention),
     t!(crate::proc::tests::exit_codes_and_reaping),
+    t!(crate::proc::futex::tests::keys_are_per_address_space),
+    t!(crate::fs::pagecache::tests::cache_fill_update_truncate_shrink),
 ];
 
 pub const PASS_MARKER: &str = "[ktest] all passed";

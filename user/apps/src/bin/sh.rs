@@ -3496,7 +3496,10 @@ fn expand_history(line: &str, hist: &[String]) -> Result<Option<String>, String>
             i += 2;
             continue;
         }
-        if c != '!' || in_sq || i + 1 >= chars.len() {
+        // `$!` and `${!...}` are parameters, not history references.
+        let param =
+            i > 0 && (chars[i - 1] == '$' || (chars[i - 1] == '{' && i > 1 && chars[i - 2] == '$'));
+        if c != '!' || in_sq || param || i + 1 >= chars.len() {
             out.push(c);
             i += 1;
             continue;

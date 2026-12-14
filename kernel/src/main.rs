@@ -227,6 +227,7 @@ pub extern "C" fn kmain(hart_id: usize, dtb: usize) -> ! {
     }
 
     proc::spawn_kernel_thread("netd", net::inet::netd);
+    fs::pagecache::start_flusher();
     proc::spawn_kernel_thread("kinit", kinit);
     // This boot stack now becomes hart 0's scheduler stack.
     proc::sched::run()

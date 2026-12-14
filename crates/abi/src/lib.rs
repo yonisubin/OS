@@ -40,15 +40,21 @@ pub mod nr {
     pub const NEWFSTATAT: usize = 79;
     pub const FSTAT: usize = 80;
     pub const SYNC: usize = 81;
+    pub const FSYNC: usize = 82;
+    pub const FDATASYNC: usize = 83;
     pub const UTIMENSAT: usize = 88;
     pub const EXIT: usize = 93;
     pub const EXIT_GROUP: usize = 94;
+    pub const SET_TID_ADDRESS: usize = 96;
+    pub const FUTEX: usize = 98;
     pub const NANOSLEEP: usize = 101;
     pub const CLOCK_SETTIME: usize = 112;
     pub const CLOCK_GETTIME: usize = 113;
     pub const SYSLOG: usize = 116;
     pub const SCHED_YIELD: usize = 124;
     pub const KILL: usize = 129;
+    pub const TKILL: usize = 130;
+    pub const TGKILL: usize = 131;
     pub const RT_SIGACTION: usize = 134;
     pub const RT_SIGPROCMASK: usize = 135;
     pub const RT_SIGRETURN: usize = 139;
@@ -75,6 +81,7 @@ pub mod nr {
     pub const GETEUID: usize = 175;
     pub const GETGID: usize = 176;
     pub const GETEGID: usize = 177;
+    pub const GETTID: usize = 178;
     pub const SYSINFO: usize = 179;
     pub const SOCKET: usize = 198;
     pub const SOCKETPAIR: usize = 199;
@@ -97,6 +104,8 @@ pub mod nr {
     pub const EXECVE: usize = 221;
     pub const MMAP: usize = 222;
     pub const MPROTECT: usize = 226;
+    pub const MSYNC: usize = 227;
+    pub const MADVISE: usize = 233;
     pub const ACCEPT4: usize = 242;
     pub const WAIT4: usize = 260;
     pub const PRLIMIT64: usize = 261;
@@ -502,8 +511,28 @@ pub mod wait {
 }
 
 pub mod clone {
-    /// `clone` is only supported with fork semantics: `flags == SIGCHLD`.
+    /// Fork semantics: `flags == SIGCHLD`.
     pub const SIGCHLD_ONLY: usize = 17;
+    pub const CLONE_VM: usize = 0x100;
+    pub const CLONE_FS: usize = 0x200;
+    pub const CLONE_FILES: usize = 0x400;
+    pub const CLONE_SIGHAND: usize = 0x800;
+    pub const CLONE_THREAD: usize = 0x10000;
+    pub const CLONE_SYSVSEM: usize = 0x40000;
+    pub const CLONE_SETTLS: usize = 0x80000;
+    pub const CLONE_PARENT_SETTID: usize = 0x100000;
+    pub const CLONE_CHILD_CLEARTID: usize = 0x200000;
+    pub const CLONE_CHILD_SETTID: usize = 0x1000000;
+    /// What a thread must share; other combinations are refused.
+    pub const THREAD_FLAGS: usize =
+        CLONE_VM | CLONE_FS | CLONE_FILES | CLONE_SIGHAND | CLONE_THREAD;
+}
+
+pub mod futex {
+    pub const WAIT: u32 = 0;
+    pub const WAKE: u32 = 1;
+    pub const PRIVATE_FLAG: u32 = 128;
+    pub const CLOCK_REALTIME: u32 = 256;
 }
 
 pub mod mman {
@@ -516,6 +545,11 @@ pub mod mman {
     pub const MAP_FIXED: u32 = 0x10;
     pub const MAP_ANONYMOUS: u32 = 0x20;
     pub const MAP_FAILED: usize = usize::MAX;
+    pub const MS_ASYNC: u32 = 1;
+    pub const MS_INVALIDATE: u32 = 2;
+    pub const MS_SYNC: u32 = 4;
+    pub const MADV_NORMAL: u32 = 0;
+    pub const MADV_DONTNEED: u32 = 4;
 }
 
 pub mod reboot {

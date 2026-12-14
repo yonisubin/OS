@@ -14,21 +14,27 @@ pub const fn bit(sig: u32) -> u32 {
 const UNBLOCKABLE: u32 = bit(SIGKILL) | bit(SIGSTOP);
 const STOP_SIGNALS: u32 = bit(SIGSTOP) | bit(SIGTSTP) | bit(SIGTTIN) | bit(SIGTTOU);
 
-#[derive(Clone)]
+/// Signal actions, shared by the threads of a process.
+pub type Actions = [SigAction; NSIG as usize];
+
+pub fn default_actions() -> Actions {
+    [SigAction::default(); NSIG as usize]
+}
+
+/// On `execve`: caught signals revert to default; ignored stay ignored.
+pub fn reset_on_exec(actions: &mut Actions) {
+    for a in actions.iter_mut() {
+        if a.handler != SIG_IGN {
+            *a = SigAction::default();
+        }
+    }
+}
+
+/// Per-thread signal state.
+#[derive(Clone, Default)]
 pub struct SignalState {
     pub pending: u32,
     pub mask: u32,
-    pub actions: [SigAction; NSIG as usize],
-}
-
-impl Default for SignalState {
-    fn default() -> Self {
-        SignalState {
-            pending: 0,
-            mask: 0,
-            actions: [SigAction::default(); NSIG as usize],
-        }
-    }
 }
 
 impl SignalState {
@@ -37,21 +43,11 @@ impl SignalState {
         self.pending & !(self.mask & !UNBLOCKABLE)
     }
 
-    /// On `execve`: caught signals revert to default; ignored stay ignored.
-    pub fn reset_on_exec(&mut self) {
-        for a in self.actions.iter_mut() {
-            if a.handler != SIG_IGN {
-                *a = SigAction::default();
-            }
-        }
-    }
-
-    /// For `fork`: same actions and mask, nothing pending.
+    /// For `fork` and new threads: same mask, nothing pending.
     pub fn fork_copy(&self) -> Self {
         SignalState {
             pending: 0,
             mask: self.mask,
-            actions: self.actions,
         }
     }
 }
@@ -89,8 +85,8 @@ pub fn send(task: &Arc<Task>, sig: u32) {
         return; // kernel threads ignore signals
     }
     {
+        let act = task.sigactions.lock()[sig as usize];
         let mut s = task.signals.lock();
-        let act = s.actions[sig as usize];
         // Discard signals that are ignored (explicitly or by default),
         // except where they have side effects (SIGCONT).
         let ignored = act.handler == SIG_IGN
@@ -126,6 +122,20 @@ pub fn send(task: &Arc<Task>, sig: u32) {
     sched::wake(task);
 }
 
+/// Sends `sig` to a process: to the first of its threads that does not
+/// block it (or the first thread when all do).
+pub fn send_process(task: &Arc<Task>, sig: u32) {
+    let threads = task.group.live();
+    let target = threads
+        .iter()
+        .find(|t| t.signals.lock().mask & bit(sig.max(1)) == 0)
+        .or(threads.first());
+    match target {
+        Some(t) => send(t, sig),
+        None => send(task, sig),
+    }
+}
+
 /// Sends a signal to a process (`pid > 0`), the caller's process group
 /// (`pid == 0`), a process group (`pid < -1`) or everyone (`pid == -1`).
 pub fn kill(pid: i32, sig: u32) -> KResult<()> {
@@ -134,11 +144,15 @@ pub fn kill(pid: i32, sig: u32) -> KResult<()> {
     }
     let me = sched::current();
     let targets: alloc::vec::Vec<Arc<Task>> = if pid > 0 {
-        alloc::vec![task::find(pid as Pid).ok_or(Errno::ESRCH)?]
+        let t = task::find(pid as Pid).ok_or(Errno::ESRCH)?;
+        if t.state() == State::Dead && t.nr_threads() == 0 {
+            return Err(Errno::ESRCH);
+        }
+        alloc::vec![t]
     } else if pid == -1 {
-        task::all()
+        task::processes()
             .into_iter()
-            .filter(|t| t.pid != 1 && t.pid != me.pid && t.is_user())
+            .filter(|t| t.pid != 1 && t.tgid != me.tgid && t.is_user())
             .collect()
     } else {
         let pgid = if pid == 0 {
@@ -146,7 +160,7 @@ pub fn kill(pid: i32, sig: u32) -> KResult<()> {
         } else {
             (-pid) as Pid
         };
-        task::all()
+        task::processes()
             .into_iter()
             .filter(|t| t.inner.lock().pgid == pgid && t.state() != State::Zombie)
             .collect()
@@ -155,16 +169,16 @@ pub fn kill(pid: i32, sig: u32) -> KResult<()> {
         return Err(Errno::ESRCH);
     }
     for t in targets {
-        send(&t, sig);
+        send_process(&t, sig);
     }
     Ok(())
 }
 
 /// Sends `sig` to every member of process group `pgid`.
 pub fn kill_pgrp(pgid: Pid, sig: u32) {
-    for t in task::all() {
+    for t in task::processes() {
         if t.inner.lock().pgid == pgid && t.state() != State::Zombie {
-            send(&t, sig);
+            send_process(&t, sig);
         }
     }
 }
@@ -173,9 +187,9 @@ pub fn kill_pgrp(pgid: Pid, sig: u32) {
 fn notify_parent(task: &Arc<Task>, stopped: bool) {
     let Some(parent) = task.parent() else { return };
     parent.child_wait.wake_all();
-    let nocldstop = parent.signals.lock().actions[SIGCHLD as usize].flags & SA_NOCLDSTOP != 0;
+    let nocldstop = parent.sigactions.lock()[SIGCHLD as usize].flags & SA_NOCLDSTOP != 0;
     if !stopped || !nocldstop {
-        send(&parent, SIGCHLD);
+        send_process(&parent, SIGCHLD);
     }
 }
 
@@ -194,6 +208,10 @@ struct SigFrame {
 pub fn deliver(tf: &mut TrapFrame, restart: Option<usize>) {
     loop {
         let task = sched::current();
+        if task.thread_kill.load(core::sync::atomic::Ordering::Relaxed) {
+            drop(task);
+            super::process::exit_thread(0);
+        }
         let (sig, act) = {
             let mut s = task.signals.lock();
             let ready = s.deliverable();
@@ -202,7 +220,7 @@ pub fn deliver(tf: &mut TrapFrame, restart: Option<usize>) {
             }
             let sig = ready.trailing_zeros() + 1;
             s.pending &= !bit(sig);
-            (sig, s.actions[sig as usize])
+            (sig, task.sigactions.lock()[sig as usize])
         };
         if sig == SIGKILL {
             super::exit_with_status(abi::wait::signaled(sig));
@@ -266,7 +284,7 @@ fn setup_frame(
         }
         s.mask &= !UNBLOCKABLE;
         if act.flags & SA_RESETHAND != 0 {
-            s.actions[sig as usize] = SigAction::default();
+            task.sigactions.lock()[sig as usize] = SigAction::default();
         }
     }
     tf.regs[2] = sp;

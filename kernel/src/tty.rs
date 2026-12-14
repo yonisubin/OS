@@ -164,10 +164,18 @@ fn erase_one(st: &mut State) {
     }
 }
 
+/// Ctrl-]: dumps the task table to the console (for debugging hangs).
+const DUMP_KEY: u8 = 0x1d;
+
 impl Tty {
     /// Feeds one received byte through the line discipline (called from the
     /// UART interrupt handler).
     pub fn input(&self, mut b: u8) {
+        if b == DUMP_KEY {
+            // Debug aid (Ctrl-]): print the task table.
+            crate::proc::task::dump();
+            return;
+        }
         let mut st = self.state.lock();
         let t = st.termios;
         let sink = st.sink.clone();

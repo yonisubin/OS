@@ -5,6 +5,8 @@
 #![no_std]
 #![no_main]
 
+extern crate alloc;
+
 use apps::{getopt, Out};
 use core::cmp::Ordering;
 use ulib::prelude::*;
@@ -219,9 +221,125 @@ fn compare(a: &str, b: &str, flags: &str) -> Ordering {
     }
 }
 
+/// The ordering options.
+struct Cfg {
+    keys: Vec<Key>,
+    global: String,
+    sep: Option<char>,
+    stable: bool,
+    unique: bool,
+}
+
+impl Cfg {
+    fn cmp(&self, a: &str, b: &str) -> Ordering {
+        if self.keys.is_empty() {
+            return compare(a, b, &self.global);
+        }
+        for k in &self.keys {
+            let fl = if k.flags.is_empty() {
+                self.global.as_str()
+            } else {
+                k.flags.as_str()
+            };
+            let o = compare(key_text(a, k, self.sep), key_text(b, k, self.sep), fl);
+            if o != Ordering::Equal {
+                return o;
+            }
+        }
+        Ordering::Equal
+    }
+
+    fn full(&self, a: &str, b: &str) -> Ordering {
+        let o = self.cmp(a, b);
+        if o != Ordering::Equal || self.stable || self.unique {
+            return o;
+        }
+        // Last resort: whole-line byte comparison.
+        let r = a.cmp(b);
+        if self.global.contains('r') {
+            r.reverse()
+        } else {
+            r
+        }
+    }
+}
+
+/// Sorts in `n` threads: each sorts a slice, then the sorted runs are
+/// merged (ties go to the earlier run, so the result equals a stable
+/// sort of the whole input).
+fn parallel_sort(lines: Vec<String>, cfg: &alloc::sync::Arc<Cfg>, n: usize) -> Vec<String> {
+    let per = lines.len().div_ceil(n).max(1);
+    let mut chunks: Vec<Vec<String>> = Vec::new();
+    let mut it = lines.into_iter();
+    loop {
+        let c: Vec<String> = it.by_ref().take(per).collect();
+        if c.is_empty() {
+            break;
+        }
+        chunks.push(c);
+    }
+    let mut handles = Vec::new();
+    let mut runs: Vec<Vec<String>> = Vec::new();
+    for mut c in chunks {
+        let cfg = cfg.clone();
+        let job = move || {
+            c.sort_by(|a, b| cfg.full(a, b));
+            c
+        };
+        match ulib::thread::spawn(job) {
+            Ok(h) => handles.push(h),
+            Err(e) => {
+                eprintln!("sort: cannot start a thread: {e}");
+                return Vec::new();
+            }
+        }
+    }
+    for h in handles {
+        runs.push(h.join().unwrap_or_default());
+    }
+    let total = runs.iter().map(|r| r.len()).sum();
+    let mut out = Vec::with_capacity(total);
+    let mut runs: Vec<alloc::collections::VecDeque<String>> =
+        runs.into_iter().map(|r| r.into()).collect();
+    while out.len() < total {
+        let mut best: Option<usize> = None;
+        for (i, r) in runs.iter().enumerate() {
+            let Some(x) = r.front() else { continue };
+            match best {
+                Some(b) if cfg.full(x, runs[b].front().unwrap()) != Ordering::Less => {}
+                _ => best = Some(i),
+            }
+        }
+        let b = best.expect("runs not empty");
+        out.push(runs[b].pop_front().unwrap());
+    }
+    out
+}
+
 #[no_mangle]
 pub fn main() -> i32 {
-    let (opts, files) = match getopt(env::args(), "nghrufbdcsMVzk:t:o:") {
+    // --parallel=N (or --parallel N): sort with N threads.
+    let mut args: Vec<String> = Vec::new();
+    let mut parallel = 1usize;
+    let mut it = env::args().iter().cloned();
+    while let Some(a) = it.next() {
+        let v = if let Some(v) = a.strip_prefix("--parallel=") {
+            Some(String::from(v))
+        } else if a == "--parallel" {
+            it.next()
+        } else {
+            args.push(a);
+            continue;
+        };
+        match v.and_then(|v| v.parse::<usize>().ok()) {
+            Some(n) if n >= 1 => parallel = n.min(64),
+            _ => {
+                eprintln!("sort: invalid --parallel value");
+                return 2;
+            }
+        }
+    }
+    let (opts, files) = match getopt(&args, "nghrufbdcsMVzk:t:o:") {
         Ok(v) => v,
         Err(e) => {
             eprintln!("sort: {e}");
@@ -270,36 +388,14 @@ pub fn main() -> i32 {
             }
         }
     }
-    let cmp = |a: &String, b: &String| -> Ordering {
-        if keys.is_empty() {
-            return compare(a, b, &global);
-        }
-        for k in &keys {
-            let fl = if k.flags.is_empty() {
-                global.as_str()
-            } else {
-                k.flags.as_str()
-            };
-            let o = compare(key_text(a, k, sep), key_text(b, k, sep), fl);
-            if o != Ordering::Equal {
-                return o;
-            }
-        }
-        Ordering::Equal
-    };
-    let full = |a: &String, b: &String| -> Ordering {
-        let o = cmp(a, b);
-        if o != Ordering::Equal || stable || unique {
-            return o;
-        }
-        // Last resort: whole-line byte comparison.
-        let r = a.cmp(b);
-        if global.contains('r') {
-            r.reverse()
-        } else {
-            r
-        }
-    };
+    let cfg = alloc::sync::Arc::new(Cfg {
+        keys,
+        global,
+        sep,
+        stable,
+        unique,
+    });
+    let cmp = |a: &String, b: &String| cfg.cmp(a, b);
     if check {
         for (i, w) in lines.windows(2).enumerate() {
             let o = cmp(&w[0], &w[1]);
@@ -310,7 +406,12 @@ pub fn main() -> i32 {
         }
         return 0;
     }
-    lines.sort_by(full);
+    let mut lines = if parallel > 1 && lines.len() > 1 {
+        parallel_sort(lines, &cfg, parallel)
+    } else {
+        lines.sort_by(|a, b| cfg.full(a, b));
+        lines
+    };
     if unique {
         lines.dedup_by(|a, b| cmp(a, b) == Ordering::Equal);
     }

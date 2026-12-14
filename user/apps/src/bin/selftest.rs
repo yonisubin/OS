@@ -5,6 +5,8 @@
 #![no_std]
 #![no_main]
 
+extern crate alloc;
+
 use abi::signal::*;
 use core::sync::atomic::{AtomicU32, Ordering};
 use ulib::prelude::*;
@@ -587,6 +589,104 @@ fn memory_mapping() -> Result<(), String> {
     err(fs::remove_file(&p), "unlink")
 }
 
+static MAPPED: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+fn shared_file_mapping() -> Result<(), String> {
+    use abi::fcntl::*;
+    use abi::mman::*;
+    let p = format!("{DIR}/shared");
+    let mut content = vec![b'.'; 3 * 4096];
+    content[..5].copy_from_slice(b"start");
+    err(fs::write(&p, &content), "write")?;
+    let f = err(fs::File::open_with(&p, O_RDWR, 0), "open")?;
+    let len = 3 * 4096;
+    let rw = PROT_READ | PROT_WRITE;
+    let m = err(sys::mmap(0, len, rw, MAP_SHARED, f.fd(), 0), "mmap shared")?;
+    // SAFETY: a mapping of `len` bytes.
+    let v = unsafe { core::slice::from_raw_parts_mut(m as *mut u8, len) };
+    check(&v[..5] == b"start", "shared mapping content")?;
+    // Another process maps the file and writes through its mapping.
+    let st = in_child(|| {
+        let Ok(f) = fs::File::open_with("/tmp/selftest/shared", O_RDWR, 0) else {
+            return 1;
+        };
+        let rw = PROT_READ | PROT_WRITE;
+        let Ok(m) = sys::mmap(0, 4096, rw, MAP_SHARED, f.fd(), 0) else {
+            return 2;
+        };
+        // SAFETY: a mapping of one page.
+        unsafe { core::ptr::copy_nonoverlapping(b"child".as_ptr(), m as *mut u8, 5) };
+        if sys::msync(m, 4096, MS_SYNC).is_err() {
+            return 3;
+        }
+        0
+    })?;
+    check(process::status_code(st) == 0, "child writes its mapping")?;
+    check(&v[..5] == b"child", "write seen in the other mapping")?;
+    check(
+        err(fs::read(&p), "read")?.starts_with(b"child"),
+        "write seen by read",
+    )?;
+    // Writes through the mapping are seen by read at once, and write()
+    // is seen by the mapping.
+    v[4096..4102].copy_from_slice(b"parent");
+    let g = err(fs::File::open(&p), "open")?;
+    err(g.seek(4096, abi::fcntl::SEEK_SET), "seek")?;
+    let mut b6 = [0u8; 6];
+    err(g.read(&mut b6), "read")?;
+    check(&b6 == b"parent", "mapping seen by read")?;
+    err(f.seek(8192, abi::fcntl::SEEK_SET), "seek")?;
+    err(f.write_all(b"WRITE"), "write")?;
+    check(&v[8192..8197] == b"WRITE", "write seen by the mapping")?;
+    // A private mapping keeps its changes to itself.
+    let pm = err(
+        sys::mmap(0, 4096, rw, MAP_PRIVATE, f.fd(), 0),
+        "mmap private",
+    )?;
+    // SAFETY: a mapping of one page.
+    let pv = unsafe { core::slice::from_raw_parts_mut(pm as *mut u8, 4096) };
+    check(&pv[..5] == b"child", "private mapping content")?;
+    pv[..7].copy_from_slice(b"private");
+    check(&v[..5] == b"child", "private write not shared")?;
+    err(sys::munmap(pm, 4096), "munmap")?;
+    // Unmapping writes the file; reading it afresh shows the changes.
+    err(sys::msync(m, len, MS_SYNC), "msync")?;
+    let data = err(fs::read(&p), "read")?;
+    check(
+        data.starts_with(b"child") && &data[4096..4102] == b"parent",
+        "file after msync",
+    )?;
+    // Past the end of a truncated file: SIGBUS. (Pages already mapped
+    // stay mapped, so this uses a new mapping.)
+    err(sys::munmap(m, len), "munmap")?;
+    err(sys::ftruncate(f.fd(), 4096), "ftruncate")?;
+    let m = err(sys::mmap(0, len, rw, MAP_SHARED, f.fd(), 0), "mmap shared")?;
+    MAPPED.store(m, Ordering::SeqCst);
+    let st = in_child(|| {
+        let a = MAPPED.load(Ordering::SeqCst) + 4096;
+        // SAFETY: deliberately touching a page past the end of the file.
+        unsafe { core::ptr::read_volatile(a as *const u8) as i32 }
+    })?;
+    check(
+        abi::wait::if_signaled(st) && abi::wait::term_sig(st) == SIGBUS,
+        "SIGBUS past the end",
+    )?;
+    err(sys::munmap(m, len), "munmap")?;
+    // MADV_DONTNEED gives anonymous memory back as zeros.
+    let a = err(
+        sys::mmap(0, 8192, rw, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0),
+        "mmap",
+    )?;
+    // SAFETY: a mapping of two pages.
+    let av = unsafe { core::slice::from_raw_parts_mut(a as *mut u8, 8192) };
+    av.fill(0x55);
+    err(sys::madvise(a, 8192, MADV_DONTNEED), "madvise")?;
+    check(av.iter().all(|&b| b == 0), "DONTNEED zeroes")?;
+    err(sys::munmap(a, 8192), "munmap")?;
+    drop((f, g));
+    err(fs::remove_file(&p), "unlink")
+}
+
 fn permissions() -> Result<(), String> {
     let p = format!("{DIR}/secret");
     err(fs::write(&p, b"root only"), "write")?;
@@ -623,6 +723,9 @@ fn time_and_sleep() -> Result<(), String> {
 }
 
 fn stress_processes() -> Result<(), String> {
+    // The first run brings the program into the page cache.
+    let p = err(process::spawn("/bin/true", &["true"]), "spawn")?;
+    err(process::wait(p), "wait")?;
     let before = err(sys::sysinfo(), "sysinfo")?.freeram;
     for _ in 0..5 {
         let mut pids = Vec::new();
@@ -753,6 +856,186 @@ fn ssh_keys() -> Result<(), String> {
     Ok(())
 }
 
+/// Runs `f` in a forked child and returns its raw wait status.
+fn in_child(f: fn() -> i32) -> Result<i32, String> {
+    match err(sys::fork(), "fork")? {
+        0 => process::exit(f()),
+        pid => err(process::wait(pid), "wait"),
+    }
+}
+
+static USR1_TID: AtomicU32 = AtomicU32::new(0);
+
+extern "C" fn note_usr1_thread(_: u32) {
+    USR1_TID.store(sys::gettid(), Ordering::SeqCst);
+}
+
+fn threads() -> Result<(), String> {
+    use alloc::sync::Arc;
+    use ulib::sync::{channel, Condvar, Mutex};
+    use ulib::thread;
+    // Shared counter under a mutex; results come back through join.
+    let counter = Arc::new(Mutex::new(0u32));
+    let mut handles = Vec::new();
+    for i in 0..8u32 {
+        let c = counter.clone();
+        handles.push(err(
+            thread::spawn(move || {
+                for n in 0..500 {
+                    *c.lock() += 1;
+                    if n % 100 == 0 {
+                        thread::yield_now();
+                    }
+                }
+                (i, sys::getpid(), sys::gettid(), thread::thread_pointer())
+            }),
+            "spawn",
+        )?);
+    }
+    let mut tids = Vec::new();
+    for (i, h) in handles.into_iter().enumerate() {
+        let (n, pid, tid, tp) = h.join().ok_or("no result")?;
+        check(n == i as u32, "join returns the thread's value")?;
+        check(pid == sys::getpid(), "threads share the process id")?;
+        check(
+            tid != pid && !tids.contains(&tid),
+            "threads have their own ids",
+        )?;
+        check(tp != 0, "thread pointer set (CLONE_SETTLS)")?;
+        tids.push(tid);
+    }
+    check(*counter.lock() == 4000, "mutex-protected counter")?;
+    check(thread::thread_pointer() == 0, "main thread pointer")?;
+
+    // Condition variable ping-pong.
+    let pair = Arc::new((Mutex::new(0u32), Condvar::new()));
+    let p2 = pair.clone();
+    let pong = err(
+        thread::spawn(move || {
+            let (m, cv) = &*p2;
+            for k in 0..50 {
+                let mut g = cv.wait_while(m.lock(), |v| *v != 2 * k + 1);
+                *g += 1;
+                cv.notify_all();
+            }
+        }),
+        "spawn",
+    )?;
+    {
+        let (m, cv) = &*pair;
+        for k in 0..50 {
+            let mut g = cv.wait_while(m.lock(), |v| *v != 2 * k);
+            *g += 1;
+            cv.notify_all();
+        }
+        let g = cv.wait_while(m.lock(), |v| *v != 100);
+        check(*g == 100, "condvar ping-pong")?;
+    }
+    pong.join();
+
+    // Channel fan-in from four producers; /proc counts the threads.
+    let (tx, rx) = channel::<u32>();
+    let gate = Arc::new(Mutex::new(()));
+    let held = gate.lock();
+    let mut producers = Vec::new();
+    for p in 0..4u32 {
+        let tx = tx.clone();
+        let g = gate.clone();
+        producers.push(err(
+            thread::spawn(move || {
+                drop(g.lock());
+                for v in 0..100 {
+                    let _ = tx.send(p * 1000 + v);
+                }
+            }),
+            "spawn",
+        )?);
+    }
+    drop(tx);
+    let status = err(fs::read_to_string("/proc/self/status"), "status")?;
+    check(
+        status.contains("Threads:\t5"),
+        "/proc/self/status counts 5 threads",
+    )?;
+    let tasks = err(fs::read_dir("/proc/self/task"), "task dir")?;
+    let n = tasks
+        .iter()
+        .filter(|e| e.name.parse::<u32>().is_ok())
+        .count();
+    check(n == 5, "/proc/self/task lists 5 threads")?;
+    drop(held);
+    let sum: u32 = rx.sum();
+    check(
+        sum == 4 * 4950 + 100 * (1000 + 2000 + 3000),
+        "channel fan-in",
+    )?;
+    for h in producers {
+        h.join();
+    }
+
+    // A futex wait times out.
+    let word = AtomicU32::new(1);
+    let ts = abi::Timespec {
+        sec: 0,
+        nsec: 30_000_000,
+    };
+    check(
+        sys::futex_wait(&word, 1, Some(&ts)) == Err(Errno(abi::errno::ETIMEDOUT)),
+        "futex timeout",
+    )?;
+    check(
+        sys::futex_wait(&word, 2, None) == Err(Errno(abi::errno::EAGAIN)),
+        "futex value mismatch",
+    )?;
+
+    // exit from any thread ends the whole process with its status.
+    let st = in_child(|| {
+        let _ = thread::spawn(|| process::exit(7));
+        loop {
+            thread::sleep_ms(1000);
+        }
+    })?;
+    check(process::status_code(st) == 7, "exit from a thread")?;
+
+    // A signal to the process goes to a thread that does not block it.
+    let st = in_child(|| {
+        let _ = sig::signal(SIGUSR1, Handler::Func(note_usr1_thread));
+        let _ = sig::block(sig::bit(SIGUSR1));
+        let h = thread::spawn(|| {
+            let _ = sig::unblock(sig::bit(SIGUSR1));
+            let me = sys::gettid();
+            let _ = sys::kill(sys::getpid() as i32, SIGUSR1);
+            for _ in 0..100 {
+                if USR1_TID.load(Ordering::SeqCst) == me {
+                    return 0;
+                }
+                thread::sleep_ms(10);
+            }
+            1
+        });
+        match h {
+            Ok(h) => h.join().unwrap_or(2),
+            Err(_) => 3,
+        }
+    })?;
+    check(
+        process::status_code(st) == 0,
+        "process signal reaches the unblocked thread",
+    )?;
+
+    // execve from a thread replaces the whole process.
+    let st = in_child(|| {
+        let _ = thread::spawn(|| {
+            process::exec("/bin/sh", &["sh", "-c", "exit 5"]);
+            process::exit(9)
+        });
+        loop {
+            thread::sleep_ms(1000);
+        }
+    })?;
+    check(process::status_code(st) == 5, "execve from a thread")
+}
+
 const TESTS: &[Test] = &[
     ("files", files),
     ("directories", directories),
@@ -767,6 +1050,8 @@ const TESTS: &[Test] = &[
     ("signal_handlers", signal_handlers),
     ("segfault_kills_child", segfault_kills_child),
     ("memory_mapping", memory_mapping),
+    ("shared_file_mapping", shared_file_mapping),
+    ("threads", threads),
     ("permissions", permissions),
     ("time_and_sleep", time_and_sleep),
     ("cryptography", cryptography),
